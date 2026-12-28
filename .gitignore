@@ -1,0 +1,29 @@
+# Зависимости и артефакты сборки
+node_modules/
+dist/
+dist2/
+dist-new/
+shellext/out/
+*.exe
+*.blockmap
+*.msix
+*.dll
+
+# Скачанные офлайн-модели Vosk (~90 МБ)
+models/*.tar.gz
+
+# Служебное и резервные копии
+backup/
+*.log
+*.tmp
+*.bak
+build/installer-*.nsh
+.DS_Store
+Thumbs.db
+
+# Android-приложение: локальный SDK и результаты сборки
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+*.apk

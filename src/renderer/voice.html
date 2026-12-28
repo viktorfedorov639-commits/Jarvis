@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; script-src 'self' app: blob: 'wasm-unsafe-eval' 'unsafe-eval'; worker-src blob: app:; connect-src app: blob: data:; style-src 'self' 'unsafe-inline'">
+  <title>DeskPilot — диктовка</title>
+  <style>
+    html, body { margin: 0; background: transparent; font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+    .pill {
+      margin: 8px; height: 76px; box-sizing: border-box; border-radius: 18px; padding: 12px 18px;
+      background: rgba(20, 22, 27, .92); color: #eef1f6; display: flex; align-items: center; gap: 14px;
+      border: 1px solid rgba(255,255,255,.08); box-shadow: 0 8px 28px rgba(0,0,0,.35);
+    }
+    .dot { width: 14px; height: 14px; border-radius: 50%; background: #e2483d; flex: none; }
+    .listening .dot { animation: pulse 1.2s infinite; }
+    .loading .dot { background: #ffb547; }
+    .error .dot { background: #8a93a6; }
+    @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(226,72,61,.6); } 100% { box-shadow: 0 0 0 14px rgba(226,72,61,0); } }
+    .txt { min-width: 0; flex: 1; }
+    .title { font-size: 13px; opacity: .7; }
+    .partial { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .lang { font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 8px; background: rgba(255,255,255,.1); }
+  </style>
+</head>
+<body>
+  <div class="pill" id="pill">
+    <div class="dot"></div>
+    <div class="txt">
+      <div class="title" id="title">Голосовой ввод</div>
+      <div class="partial" id="partial">…</div>
+    </div>
+    <div class="lang" id="lang">RU</div>
+  </div>
+  <script src="app://local/vendor/vosk.js"></script>
+  <script src="voice.js"></script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: data:; style-src 'self' 'unsafe-inline' app:; script-src 'self' app:">
+  <title>DeskPilot</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="app://local/renderer/icon.svg" alt="" class="brand-icon">
+        <span>DeskPilot</span>
+      </div>
+      <nav id="nav"></nav>
+      <div class="nav-bottom">
+        <button class="nav-item" data-route="settings" id="nav-settings"></button>
+      </div>
+    </aside>
+    <main class="content" id="view"></main>
+  </div>
+  <div class="app-version" id="app-version"></div>
+  <div class="toasts" id="toasts"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

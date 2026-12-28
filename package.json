@@ -1,0 +1,112 @@
+{
+  "name": "deskpilot",
+  "productName": "DeskPilot",
+  "version": "1.0.0",
+  "description": "Всё-в-одном для Windows: таймлайн дня, буфер обмена, голосовой ввод, привычки, диск, автозагрузка",
+  "main": "src/main/main.js",
+  "author": "DeskPilot",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.js",
+    "models": "node scripts/fetch-models.js",
+    "presentmon": "node scripts/fetch-presentmon.js",
+    "phone": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-phone.ps1 assembleDebug",
+    "build": "electron-builder --win nsis portable",
+    "dist": "npm run models && npm run presentmon && npm run build"
+  },
+  "dependencies": {
+    "vosk-browser": "0.0.8"
+  },
+  "devDependencies": {
+    "electron": "45.0.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "local.deskpilot.app",
+    "productName": "DeskPilot",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "node_modules/vosk-browser/dist/**/*"
+    ],
+    "asarUnpack": [
+      "src/main/native/**",
+      "src/modules/startup/*.ps1",
+      "src/modules/battery/*.ps1",
+      "src/modules/disk/*.ps1",
+      "src/modules/jarvis/clone/**",
+    "src/modules/disk/worker.js",
+      "src/modules/disk/scanner.js",
+      "src/modules/disk/dupworker.js",
+      "src/modules/disk/insights.js",
+      "src/modules/launcher/index-worker.js"
+    ],
+    "extraResources": [
+      {
+        "from": "models",
+        "to": "models",
+        "filter": [
+          "*.tar.gz"
+        ]
+      },
+      {
+        "from": "shellext/out",
+        "to": "shellext",
+        "filter": [
+          "DeskPilot-ContextMenu.msix"
+        ]
+      },
+      {
+        "from": "resources/phone",
+        "to": "phone",
+        "filter": [
+          "*.apk"
+        ]
+      },
+      {
+        "from": "shellext",
+        "to": "shellext",
+        "filter": [
+          "DeskPilot-Signing.cer"
+        ]
+      },
+      {
+        "from": "resources/presentmon",
+        "to": "presentmon",
+        "filter": [
+          "PresentMon.exe",
+          "NOTICE.txt"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "src/assets/icon.png",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "artifactName": "DeskPilot-Setup-${version}.${ext}",
+      "include": "build/installer.nsh"
+    },
+    "portable": {
+      "artifactName": "DeskPilot-Portable-${version}.${ext}"
+    },
+    "extraFiles": [
+      {
+        "from": "shellext/out/DeskPilotShell.dll",
+        "to": "DeskPilotShell.dll"
+      }
+    ]
+  }
+}

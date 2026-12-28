@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: data:; style-src 'self' 'unsafe-inline' app:; script-src 'self' app:">
+  <title>DeskPilot — поиск</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body { overflow: hidden; }
+    .wrap { height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--panel); }
+    .top { padding: 12px; border-bottom: 1px solid var(--border); }
+    .top input { width: 100%; font-size: 18px; padding: 10px 12px; }
+    .main { flex: 1; display: flex; min-height: 0; }
+    .items { flex: 1; overflow: auto; padding: 6px; }
+    .it { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 9px; cursor: pointer; }
+    .it.sel { background: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+    .it .ic { width: 22px; text-align: center; flex: none; font-size: 16px; }
+    .it .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .it .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pv { width: 250px; flex: none; border-left: 1px solid var(--border); padding: 10px; overflow: auto; font-size: 12px; display: none; }
+    .pv.on { display: block; }
+    .pv img { max-width: 100%; border-radius: 8px; display: block; margin-bottom: 8px; }
+    .pv pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; margin: 0; color: var(--muted); }
+    .hint { padding: 6px 12px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top"><input class="input" id="q" placeholder="Программа, файл, раздел, 2+2…" autofocus spellcheck="false"></div>
+    <div class="main"><div class="items" id="items"></div><div class="pv" id="pv"></div></div>
+    <div class="hint">Enter — открыть · Ctrl+Enter — показать в папке · Ctrl+Shift+C — скопировать путь · Esc — закрыть</div>
+  </div>
+  <script type="module" src="launcher.js"></script>
+</body>
+</html>

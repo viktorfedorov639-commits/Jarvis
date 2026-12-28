@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; script-src 'self' app:; style-src 'self' 'unsafe-inline'">
+  <title>Заряд устройств</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; color: #f1f3f8; overflow: hidden; }
+    .card { box-sizing: border-box; height: 100%; padding: 12px 14px; border-radius: 16px; background: rgba(14, 16, 22, .72);
+      border: 1px solid rgba(255,255,255,.14); box-shadow: 0 10px 30px rgba(0,0,0,.4); animation: in .25s ease; }
+    @keyframes in { from { opacity: 0; transform: translateY(8px); } }
+    .t { font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: rgba(255,255,255,.6); margin-bottom: 8px; }
+    .row { display: flex; align-items: center; gap: 10px; height: 46px; }
+    .ic { width: 26px; text-align: center; font-size: 18px; }
+    .mid { flex: 1; min-width: 0; }
+    .n { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bar { height: 5px; border-radius: 4px; background: rgba(255,255,255,.12); margin-top: 5px; overflow: hidden; }
+    .bar i { display: block; height: 100%; border-radius: 4px; }
+    .p { font-weight: 600; font-size: 15px; min-width: 46px; text-align: right; }
+    .empty { font-size: 13px; color: rgba(255,255,255,.7); }
+  </style>
+</head>
+<body>
+  <div class="card"><div class="t">Заряд устройств</div><div id="list"></div></div>
+  <script src="battery-overlay.js"></script>
+</body>
+</html>

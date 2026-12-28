@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; script-src 'self' app:; style-src 'self' 'unsafe-inline'">
+  <title>Сеть</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; color: #f1f3f8; overflow: hidden; }
+    .card { box-sizing: border-box; height: 100%; padding: 10px 12px; border-radius: 14px; background: rgba(14, 16, 22, .66);
+      border: 1px solid rgba(255,255,255,.12); font-size: 13px; }
+    .row { display: flex; justify-content: space-between; align-items: baseline; height: 25px; }
+    .k { color: rgba(255,255,255,.62); }
+    .v { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .head { color: rgba(255,255,255,.62); font-weight: 600; margin-bottom: 2px; }
+  </style>
+</head>
+<body>
+  <div class="card" id="c"><div class="row"><span class="k">Сеть</span><span class="v">…</span></div></div>
+  <script src="net-overlay.js"></script>
+</body>
+</html>

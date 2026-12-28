@@ -1,0 +1,15 @@
+PresentMon
+==========
+
+PresentMon.exe in this folder is an unmodified build downloaded from the official
+Intel GameTechDev release:
+
+  https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.0
+  Project: PresentMon — MIT License, Copyright (C) 2017-2024 Intel Corporation
+
+DeskPilot invokes PresentMon as a separate process to measure frame times while a
+game is running. PresentMon is not linked into DeskPilot and is distributed under
+its own MIT license. The file is fetched by `npm run presentmon` and is not stored
+in the repository.
+
+The MIT license of PresentMon applies to PresentMon itself, not to DeskPilot.

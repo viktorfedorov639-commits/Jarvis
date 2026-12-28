@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: data:; style-src 'self' 'unsafe-inline' app:; script-src 'self' app:">
+  <title>DeskPilot — буфер обмена</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body { overflow: hidden; }
+    .wrap { height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--border); }
+    .top { padding: 10px; border-bottom: 1px solid var(--border); }
+    .top input { width: 100%; }
+    .items { flex: 1; overflow: auto; padding: 6px; }
+    .it { padding: 8px 10px; border-radius: 10px; cursor: pointer; }
+    .it.sel { background: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+    .hint { padding: 6px 10px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top"><input class="input" id="q" placeholder="Поиск… (Enter — вставить, Esc — закрыть)" autofocus></div>
+    <div class="items" id="items"></div>
+    <div class="hint">↑↓ выбор · Enter вставить · Ctrl+P в избранное · Esc закрыть</div>
+  </div>
+  <script type="module" src="app://local/modules/clipboard/view-popup.js"></script>
+</body>
+</html>

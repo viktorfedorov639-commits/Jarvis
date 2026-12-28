@@ -1,0 +1,492 @@
+# Battery of wireless devices: Windows Bluetooth battery + vendor HID reports.
+# Mouse / keyboard / headset / gamepad: level, charging, full, asleep.
+# Read-only: nothing is written to the devices. Output: JSON array.
+# NOTE: keep this file ASCII-only: Windows PowerShell 5.1 reads .ps1 without BOM as ANSI.
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+
+# --- Bluetooth: what Windows already knows (headsets, BLE mice, gamepads) ---
+$BATTERY = '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' # DEVPKEY_Bluetooth_Battery
+$nodes = Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^(BTHENUM|BTHLE|BTHLEDEVICE)\\' }
+
+# Extract the device MAC: it is the LAST 12-hex run in the instance id
+# (service GUIDs also contain 12-hex runs like 00805F9B34FB).
+function script:BtAddr([string]$id) {
+  $m = [regex]::Matches($id, '[0-9A-F]{12}')
+  if ($m.Count -eq 0) { return $null }
+  return $m[$m.Count - 1].Value
+}
+
+# Pass 1: names and audio hints per MAC, so a battery found on a
+# "X Hands-Free AG" node is reported with the real device name and type.
+$info = @{}
+foreach ($d in $nodes) {
+  $addr = BtAddr $d.InstanceId
+  if (-not $addr) { continue }
+  $name = [string]$d.FriendlyName
+  $isDevNode = $d.InstanceId -match '^BTHENUM\\DEV_|^BTHLE\\DEV_'
+  $audio = $d.Class -in @('AudioEndpoint', 'MEDIA') -or $name -match 'hands-free|a2dp|avrcp'
+  if (-not $info.ContainsKey($addr)) { $info[$addr] = @{ name = ''; hasAudio = $false } }
+  if ($isDevNode -and $name -notmatch '(?i)hands-free|a2dp|avrcp') { $info[$addr].name = $name.Trim() }
+  if ($audio) { $info[$addr].hasAudio = $true }
+}
+
+# Pass 2: battery property, attached to the MAC.
+$bt = @{}
+foreach ($d in $nodes) {
+  $addr = BtAddr $d.InstanceId
+  if (-not $addr) { continue }
+  $b = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName $BATTERY).Data
+  if ($null -eq $b) { continue }
+  $name = $info[$addr].name
+  if (-not $name) { $name = ([string]$d.FriendlyName) -replace '(?i) (Hands-Free AG|Hands-Free|A2DP|AVRCP)$', '' }
+  $kind = 'other'
+  if ($d.Class -eq 'Mouse' -or $name -match 'mouse|mx |m[0-9]|g[0-9]{3}|razer|viper|deathadder') { $kind = 'mouse' }
+  elseif ($d.Class -eq 'Keyboard' -or $name -match 'keyboard|keys|kb') { $kind = 'keyboard' }
+  elseif ($d.Class -in @('AudioEndpoint', 'MEDIA', 'Headphones') -or $name -match 'buds|pods|head|ear|wh-|wf-|jbl|sony|bose|airpods|soundcore|qcy|realme|xiaomi|haylou|arctis|hyperx') { $kind = 'headphones' }
+  elseif ($info[$addr].hasAudio) { $kind = 'headphones' }
+  elseif ($d.Class -eq 'Gamepad' -or $name -match 'controller|gamepad|dualsense|dualshock|xbox') { $kind = 'gamepad' }
+  if (-not $bt.ContainsKey($addr) -or $bt[$addr].kind -eq 'other') {
+    $bt[$addr] = [pscustomobject]@{
+      key = "bt:$addr"; name = $name; kind = $kind; level = [int]$b
+      charging = $false; full = $false; asleep = $false
+      connected = ($d.Status -eq 'OK'); source = 'bluetooth'; detail = 'Windows Bluetooth'
+    }
+  }
+}
+
+# The PnP battery value persists after a classic Bluetooth device disconnects.
+# Check the real connection state: a cached 80% must not look like a live reading.
+if ($bt.Count -gt 0) {
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $btAsTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod })[0]
+    [Windows.Devices.Bluetooth.BluetoothDevice, Windows.Devices.Bluetooth, ContentType = WindowsRuntime] | Out-Null
+    foreach ($a in @($bt.Keys)) {
+      $classic = @($nodes | Where-Object { $_.InstanceId -match '^BTHENUM\\' -and (BtAddr $_.InstanceId) -eq $a }).Count -gt 0
+      if (-not $classic) { continue }
+      $dev = $null
+      try {
+        $op = [Windows.Devices.Bluetooth.BluetoothDevice]::FromBluetoothAddressAsync([Convert]::ToUInt64($a, 16))
+        $task = $btAsTask.MakeGenericMethod([Windows.Devices.Bluetooth.BluetoothDevice]).Invoke($null, @($op))
+        $task.Wait()
+        $dev = $task.Result
+        if ($null -eq $dev -or $dev.ConnectionStatus -ne 'Connected') { $bt.Remove($a) }
+      } catch { $bt.Remove($a) } finally { if ($null -ne $dev) { $dev.Dispose() } }
+    }
+  } catch {}
+}
+
+# --- Bluetooth LE: standard Battery Service (0x180F) for BLE keyboards etc. ---
+# Windows does not mirror GATT battery into the PnP property, so read it directly.
+$gatt = @()
+$btleAddrs = @($nodes | Where-Object { $_.InstanceId -match '^BTHLE\\DEV_([0-9A-F]{12})' } | ForEach-Object { $Matches[1] } | Select-Object -Unique)
+if ($btleAddrs.Count -gt 0) {
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod })[0]
+    function script:Await-Op($op, [Type]$t) { $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $task.Wait(); $task.Result }
+    [Windows.Devices.Bluetooth.BluetoothLEDevice, Windows.Devices.Bluetooth, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Devices.Bluetooth.BluetoothCacheMode, Windows.Devices.Bluetooth, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristic, Windows.Devices.Bluetooth.GenericAttributeProfile, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult, Windows.Devices.Bluetooth.GenericAttributeProfile, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult, Windows.Devices.Bluetooth.GenericAttributeProfile, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult, Windows.Devices.Bluetooth.GenericAttributeProfile, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Storage.Streams.IBuffer, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
+    $toArray = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions].GetMethod('ToArray', [Type[]]@([Windows.Storage.Streams.IBuffer]))
+    $svcGuid = [Guid]'0000180F-0000-1000-8000-00805F9B34FB'
+    $chGuid = [Guid]'00002A19-0000-1000-8000-00805F9B34FB'
+    $uncached = [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached
+    foreach ($a in $btleAddrs) {
+      if ($bt.ContainsKey($a)) { continue } # battery already reported by Windows
+      $dev = $null
+      try {
+        $dev = Await-Op ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromBluetoothAddressAsync([Convert]::ToUInt64($a, 16))) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
+        if ($null -eq $dev) { continue }
+        # Cached GATT calls happily return the last value even while the device is off.
+        $svcRes = Await-Op ($dev.GetGattServicesForUuidAsync($svcGuid, $uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult])
+        if ($svcRes.Status -ne 'Success' -or $svcRes.Services.Count -eq 0) { continue }
+        $chRes = Await-Op ($svcRes.Services[0].GetCharacteristicsForUuidAsync($chGuid, $uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
+        if ($chRes.Status -ne 'Success' -or $chRes.Characteristics.Count -eq 0) { continue }
+        $r = Await-Op ($chRes.Characteristics[0].ReadValueAsync($uncached)) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult])
+        if ($r.Status -ne 'Success') { continue }
+        $bytes = $toArray.Invoke($null, @($r.Value))
+        if ($bytes.Length -lt 1) { continue }
+        $name = $info[$a].name; if (-not $name) { $name = [string]$dev.Name }
+        $kind = 'other'
+        if ($name -match 'keyboard|keys|kb') { $kind = 'keyboard' }
+        elseif ($name -match 'mouse') { $kind = 'mouse' }
+        elseif ($name -match 'head|buds|ear|speaker') { $kind = 'headphones' }
+        if ($kind -eq 'other') {
+          # Fallback: vendor id from the BTHLE instance id (VID&0xxxxx, 6 hex digits).
+          $vidKind = @{ '023554' = 'keyboard'; '0001D57' = 'mouse' }
+          $n = @($nodes | Where-Object { $_.InstanceId -match $a -and $_.InstanceId -match 'VID&([0-9A-F]{6})' })[0]
+          if ($n -and $n.InstanceId -match 'VID&([0-9A-F]{6})' -and $vidKind.ContainsKey($Matches[1])) { $kind = $vidKind[$Matches[1]] }
+        }
+        if ($kind -eq 'other') {
+          # Appearance characteristic (0x2A01): 0x3C1 keyboard, 0x3C2 mouse (LE: 0x40C1/0x40C2).
+          try {
+            $dis = Await-Op ($dev.GetGattServicesForUuidAsync([Guid]'0000180A-0000-1000-8000-00805F9B34FB')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult])
+            if ($dis.Status -eq 'Success' -and $dis.Services.Count -gt 0) {
+              $aic = Await-Op ($dis.Services[0].GetCharacteristicsForUuidAsync([Guid]'00002A01-0000-1000-8000-00805F9B34FB')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult])
+              if ($aic.Status -eq 'Success' -and $aic.Characteristics.Count -gt 0) {
+                $ar = Await-Op ($aic.Characteristics[0].ReadValueAsync()) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult])
+                if ($ar.Status -eq 'Success') {
+                  $ab = $toArray.Invoke($null, @($ar.Value))
+                  if ($ab.Length -ge 2) { $ap = $ab[0] -bor ($ab[1] -shl 8) }
+                  if ($ap -eq 0x3C1 -or $ap -eq 0x40C1) { $kind = 'keyboard' }
+                  elseif ($ap -eq 0x3C2 -or $ap -eq 0x40C2) { $kind = 'mouse' }
+                }
+              }
+            }
+          } catch {}
+        }
+        $gatt += [pscustomobject]@{
+          key = "btle:$a"; name = ([string]$name).Trim(); kind = $kind; level = [int]$bytes[0]
+          charging = $false; full = ([int]$bytes[0] -ge 100); asleep = $false
+          connected = $true; source = 'BLE GATT'; detail = 'Bluetooth LE Battery Service'
+        }
+      } catch {} finally { if ($null -ne $dev) { $dev.Dispose() } }
+    }
+  } catch {}
+}
+
+# --- HID: vendor protocols (Logitech HID++ 2.0, Sony DualSense, Attack Shark) ---
+# Compilation of C# via Add-Type is expensive (~1-4 s), so we skip it when
+# there is no supported HID device on the machine.
+$hid = @()
+$needHid = @(Get-PnpDevice -PresentOnly -Class HIDClass -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match 'VID_046D|VID_054C|VID_1D57' }).Count -gt 0
+if ($needHid) {
+try {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public class HidDeviceInfo {
+  public string key { get; set; }
+  public string name { get; set; }
+  public string kind { get; set; }
+  public int level { get; set; }
+  public bool charging { get; set; }
+  public bool full { get; set; }
+  public bool asleep { get; set; }
+  public bool connected { get; set; }
+  public string source { get; set; }
+  public string detail { get; set; }
+}
+
+public static class HidBattery {
+  const int DIGCF_PRESENT = 0x02;
+  const int DIGCF_DEVICEINTERFACE = 0x10;
+  const uint GENERIC_READ = 0x80000000;
+  const uint GENERIC_WRITE = 0x40000000;
+  const uint FILE_SHARE_READ = 1;
+  const uint FILE_SHARE_WRITE = 2;
+  const uint OPEN_EXISTING = 3;
+  static readonly IntPtr INVALID = new IntPtr(-1);
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct SP_DEVICE_INTERFACE_DATA {
+    public int cbSize;
+    public Guid InterfaceClassGuid;
+    public int Flags;
+    public IntPtr Reserved;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct HIDD_ATTRIBUTES {
+    public int Size;
+    public ushort VendorID;
+    public ushort ProductID;
+    public ushort VersionNumber;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct HIDP_CAPS {
+    public ushort Usage;
+    public ushort UsagePage;
+    public ushort InputReportByteLength;
+    public ushort OutputReportByteLength;
+    public ushort FeatureReportByteLength;
+    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)] public ushort[] Reserved;
+    public ushort NumberLinkCollectionNodes;
+    public ushort NumberInputButtonCaps;
+    public ushort NumberInputValueCaps;
+    public ushort NumberInputDataIndices;
+    public ushort NumberOutputButtonCaps;
+    public ushort NumberOutputValueCaps;
+    public ushort NumberOutputDataIndices;
+    public ushort NumberFeatureButtonCaps;
+    public ushort NumberFeatureValueCaps;
+    public ushort NumberFeatureDataIndices;
+  }
+
+  [DllImport("hid.dll")] static extern void HidD_GetHidGuid(out Guid guid);
+  [DllImport("hid.dll")] static extern bool HidD_GetAttributes(IntPtr h, ref HIDD_ATTRIBUTES a);
+  [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetProductString(IntPtr h, StringBuilder b, int len);
+  [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetSerialNumberString(IntPtr h, StringBuilder b, int len);
+  [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(IntPtr h, out IntPtr data);
+  [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr data);
+  [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, ref HIDP_CAPS caps);
+
+  [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr SetupDiGetClassDevs(ref Guid guid, IntPtr enumerator, IntPtr parent, int flags);
+  [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr info, ref Guid guid, int index, ref SP_DEVICE_INTERFACE_DATA data);
+  [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref SP_DEVICE_INTERFACE_DATA data, IntPtr detail, int size, out int needed, IntPtr info);
+  [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint create, int flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(IntPtr h, byte[] buf, int len, out int read, IntPtr overlapped);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteFile(IntPtr h, byte[] buf, int len, out int written, IntPtr overlapped);
+
+  static byte[] ReadTimeout(IntPtr h, int len, int ms) {
+    if (len <= 0) len = 64;
+    byte[] buf = new byte[len];
+    int got = 0;
+    bool ok = false;
+    Thread t = new Thread(delegate() { ok = ReadFile(h, buf, len, out got, IntPtr.Zero); });
+    t.IsBackground = true;
+    t.Start();
+    if (!t.Join(ms) || !ok || got <= 0) return null;
+    byte[] res = new byte[got];
+    Array.Copy(buf, res, got);
+    return res;
+  }
+
+  static bool Write(IntPtr h, byte[] data) {
+    int written = 0;
+    return WriteFile(h, data, data.Length, out written, IntPtr.Zero);
+  }
+
+  static string Product(IntPtr h) {
+    StringBuilder sb = new StringBuilder(256);
+    HidD_GetProductString(h, sb, sb.Capacity * 2);
+    string s = sb.ToString().Trim();
+    if (s.Length == 0) {
+      HidD_GetSerialNumberString(h, sb, sb.Capacity * 2);
+      s = sb.ToString().Trim();
+    }
+    return s;
+  }
+
+  static string KindOf(string name, int usage) {
+    string n = (name ?? "").ToLowerInvariant();
+    if (usage == 2 || n.Contains("mouse")) return "mouse";
+    if (usage == 6 || n.Contains("keyboard")) return "keyboard";
+    if (usage == 5 || n.Contains("controller") || n.Contains("gamepad") || n.Contains("dualsense") || n.Contains("xbox")) return "gamepad";
+    if (n.Contains("head") || n.Contains("buds") || n.Contains("ear") || n.Contains("arctis") || n.Contains("g533") || n.Contains("g535") || n.Contains("g733") || n.Contains("g935")) return "headphones";
+    return "other";
+  }
+
+  static byte[] Request(bool longReport, int outputLen, int dev, int feat, int fn) {
+    int len = longReport ? Math.Max(20, outputLen) : Math.Max(7, outputLen);
+    byte[] b = new byte[len];
+    b[0] = (byte)(longReport ? 0x11 : 0x10);
+    b[1] = (byte)dev;
+    b[2] = (byte)feat;
+    b[3] = (byte)(((fn & 0x0F) << 4) | 0x0F); // function (high nibble) | software id 0x0F
+    return b;
+  }
+
+  static int HidppFeature(IntPtr h, bool longReport, int outputLen, int inputLen, int dev, int feature) {
+    byte[] req = Request(longReport, outputLen, dev, 0x00, 0x00);
+    req[4] = (byte)(feature & 0xFF);
+    req[5] = (byte)((feature >> 8) & 0xFF);
+    for (int attempt = 0; attempt < 3; attempt++) {
+      if (!Write(h, req)) return -1;
+      byte[] r = ReadTimeout(h, inputLen, 350);
+      if (r == null) return -1;
+      if (r.Length < 5) continue;
+      if (r[0] != (longReport ? 0x11 : 0x10) || r[1] != dev || r[2] != 0x00) continue;
+      if ((r[3] >> 4) != 0x00) continue;
+      return r[4];
+    }
+    return -1;
+  }
+
+  // HID++ 2.0: 0x1000 BATTERY_STATUS (fn 0x00) or 0x1004 UNIFIED_BATTERY (fn 0x10).
+  // Response: level, next/levelCode, status. Status: 0 discharging, 1 charging, 2 almost full,
+  // 3 full, 4 slow charge, 5 invalid, 6 thermal error.
+  static bool Logitech(IntPtr h, int outputLen, int inputLen, out int level, out int status) {
+    level = -1; status = -1;
+    bool longReport = outputLen >= 20;
+    int[] indexes = new int[] { 0xFF, 1, 2, 3, 4, 5, 6, 0 };
+    int[] features = new int[] { 0x1000, 0x1004 };
+    foreach (int dev in indexes) {
+      foreach (int feature in features) {
+        int featIdx = HidppFeature(h, longReport, outputLen, inputLen, dev, feature);
+        if (featIdx <= 0) continue;
+        int fn = 0x00; // BATTERY_STATUS and UNIFIED_BATTERY read with function 0x00
+        byte[] req = Request(longReport, outputLen, dev, featIdx, fn);
+        for (int attempt = 0; attempt < 4; attempt++) {
+          if (!Write(h, req)) break;
+          byte[] r = ReadTimeout(h, inputLen, 350);
+          if (r == null) break;
+          if (r.Length < 7) continue;
+          if (r[0] != (longReport ? 0x11 : 0x10) || r[1] != dev || r[2] != featIdx) continue;
+          if ((r[3] >> 4) != fn) continue;
+          if (feature == 0x1000) {
+            level = r[4];
+            status = r[6];
+          } else {
+            // UNIFIED_BATTERY: discharge percent, approximation code, status.
+            level = r[4];
+            int code = r[5];
+            if (level == 0 && code > 0) level = code == 8 ? 90 : code == 4 ? 50 : code == 2 ? 20 : 5;
+            status = r[6];
+          }
+          if (level >= 0 && level <= 100) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Attack Shark X11 (Beken/PixArt): battery telemetry arrives unsolicited as
+  // input report [0x03, sub, 0x40, state, level] on the 5-byte vendor collection.
+  // sub 0x10: level 0..10 -> percent*10; sub 0x55 (newer firmware): direct percent.
+  // state: 1 discharging, 2 charging, 3 full. A sleeping mouse stays silent.
+  static bool AttackShark(IntPtr h, int inputLen, out int level, out int status) {
+    level = -1; status = 0;
+    if (inputLen < 5) return false;
+    // Telemetry is mouse-initiated (wake / state change / periodic while active),
+    // so keep a generous passive window; a silent (sleeping) mouse just yields
+    // no reading this round and the last known value is kept by the module.
+    long until = Environment.TickCount + 10000;
+    int idle = 0;
+    while (Environment.TickCount < until && idle < 6) {
+      byte[] r = ReadTimeout(h, inputLen, 800);
+      if (r == null) { idle++; continue; }
+      idle = 0;
+      if (r.Length >= 5 && r[0] == 0x03 && r[2] == 0x40) {
+        status = r[3];
+        // Device id 0x10 (older firmware): level 0..10 -> percent*10.
+        // Device id 0x55 (X11): direct percentage byte.
+        level = r[1] == 0x10 ? Math.Min((int)r[4] * 10, 100) : Math.Min((int)r[4], 100);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // DualSense: input report 0x31 (Bluetooth) / 0x01 (USB), battery in byte 53.
+  static bool Sony(IntPtr h, int inputLen, out int level, out int status) {
+    level = -1; status = -1;
+    for (int attempt = 0; attempt < 6; attempt++) {
+      byte[] r = ReadTimeout(h, inputLen, 400);
+      if (r == null) return false;
+      if (r.Length < 54) continue;
+      if (r[0] != 0x31 && r[0] != 0x01) continue;
+      int b = r[53];
+      int lv = Math.Min((b & 0x0F) * 10 + 5, 100);
+      int st = (b >> 4) & 0x0F;
+      level = lv; status = st;
+      return true;
+    }
+    return false;
+  }
+
+  public static HidDeviceInfo[] Read() {
+    List<HidDeviceInfo> list = new List<HidDeviceInfo>();
+    Guid guid;
+    HidD_GetHidGuid(out guid);
+    IntPtr set = SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID) return list.ToArray();
+    try {
+      SP_DEVICE_INTERFACE_DATA did = new SP_DEVICE_INTERFACE_DATA();
+      did.cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA));
+      for (int i = 0; SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, i, ref did); i++) {
+        int needed = 0;
+        SetupDiGetDeviceInterfaceDetail(set, ref did, IntPtr.Zero, 0, out needed, IntPtr.Zero);
+        if (needed <= 0) continue;
+        IntPtr buf = Marshal.AllocHGlobal(needed);
+        try {
+          Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+          if (!SetupDiGetDeviceInterfaceDetail(set, ref did, buf, needed, out needed, IntPtr.Zero)) continue;
+          string path = Marshal.PtrToStringUni(new IntPtr(buf.ToInt64() + 4));
+          if (String.IsNullOrEmpty(path)) continue;
+
+          IntPtr h = CreateFile(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+          // Some Sony/gamepad interfaces are read-only; they do not need HID++ writes.
+          if (h == INVALID) h = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+          if (h == INVALID) continue;
+          try {
+            HIDD_ATTRIBUTES attr = new HIDD_ATTRIBUTES();
+            attr.Size = Marshal.SizeOf(typeof(HIDD_ATTRIBUTES));
+            if (!HidD_GetAttributes(h, ref attr)) continue;
+            IntPtr prep;
+            if (!HidD_GetPreparsedData(h, out prep)) continue;
+            HIDP_CAPS caps = new HIDP_CAPS();
+            caps.Reserved = new ushort[17];
+            HidP_GetCaps(prep, ref caps);
+            HidD_FreePreparsedData(prep);
+            if (caps.InputReportByteLength == 0) continue;
+
+            string name = Product(h);
+            int level = -1, status = -1;
+            bool ok = false;
+            string source = "";
+            if (attr.VendorID == 0x046D && caps.OutputReportByteLength >= 7) {
+              ok = Logitech(h, caps.OutputReportByteLength, caps.InputReportByteLength, out level, out status);
+              source = "Logitech HID++";
+            } else if (attr.VendorID == 0x054C && caps.InputReportByteLength >= 54) {
+              ok = Sony(h, caps.InputReportByteLength, out level, out status);
+              source = "Sony HID";
+            } else if (attr.VendorID == 0x1D57 && caps.InputReportByteLength >= 5) {
+              // Wireless receiver FA60 / wired FA61: listen for telemetry.
+              ok = AttackShark(h, caps.InputReportByteLength, out level, out status);
+              source = "Attack Shark HID";
+            }
+            if (!ok || level < 0) continue;
+            HidDeviceInfo d = new HidDeviceInfo();
+            d.key = "hid:" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + ":" + (name.Length > 0 ? name : path.GetHashCode().ToString("X8"));
+            d.name = name.Length > 0 ? name : "Wireless device";
+            if (source == "Attack Shark HID") {
+              // Vendor collection reports a generic product string.
+              d.key = "hid:1D57:" + attr.ProductID.ToString("X4");
+              d.name = "Attack Shark X11";
+            }
+            d.kind = KindOf(name, caps.Usage);
+            if (source == "Attack Shark HID") d.kind = "mouse";
+            d.level = level;
+            if (source == "Sony HID") {
+              // DualSense: 0 discharging, 1 charging, 2 full, 0xB not charging, 0xF error.
+              d.full = status == 2;
+              d.charging = status == 1;
+            } else if (source == "Attack Shark HID") {
+              // 1 discharging, 2 charging, 3 full.
+              d.full = status == 3;
+              d.charging = !d.full && status == 2;
+            } else {
+              // Logitech HID++: 0 discharging, 1 charging, 2 almost full, 3 full, 4 slow charge.
+              d.full = status == 3 || (level >= 100 && status == 1);
+              d.charging = !d.full && (status == 1 || status == 2 || status == 4);
+            }
+            d.asleep = false;
+            d.connected = true;
+            d.source = source;
+            d.detail = source;
+            list.Add(d);
+          } finally { CloseHandle(h); }
+        } finally { Marshal.FreeHGlobal(buf); }
+      }
+    } finally { SetupDiDestroyDeviceInfoList(set); }
+    return list.ToArray();
+  }
+}
+'@
+  $hid = @([HidBattery]::Read())
+} catch {
+  # No rights or no HID driver: the Bluetooth part is still reported.
+}
+} # if needHid
+
+$all = @($bt.Values) + @($gatt) + @($hid)
+ConvertTo-Json -InputObject @($all) -Compress -Depth 5
