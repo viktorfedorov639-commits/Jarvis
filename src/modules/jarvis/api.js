@@ -13,7 +13,7 @@ module.exports = function makeApi(j) {
         imageProviders: j.providers.IMAGE_PROVIDERS,
         keys: j.keys.masks(),
         setup: j.setup.status(c, j.build),
-        uia: j.uia.status(),
+        freefall: j.freefall.status(),
         whisperModels: j.setup.WHISPER_MODELS,
         whisperBuilds: j.setup.WHISPER_BUILDS,
         piperVoices: j.setup.PIPER_VOICES,
@@ -94,11 +94,11 @@ module.exports = function makeApi(j) {
       await j.startStt();
       return j.setup.status(j.cfg(), j.build);
     },
-    // agent-desktop: агент без снимков экрана (UI Automation).
-    uiaStatus: () => j.uia.status(),
-    async uiaInstall() {
+    // Freefall: агент для задач внутри запущенных программ (UI Automation).
+    freefallStatus: () => j.freefall.status(),
+    async freefallInstall() {
       try {
-        return await j.uia.install({ download: j.setup.download, unzip: j.setup.unzip });
+        return await j.freefall.install({ download: j.setup.download });
       } finally {
         j.ctx.emit('jarvis', 'progress', { done: true, finished: true });
       }

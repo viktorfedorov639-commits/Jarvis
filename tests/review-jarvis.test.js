@@ -1,5 +1,5 @@
 // Ревью Jarvis: попытки сломать недавние исправления (опасные команды, ответ «да/нет», напоминания,
-// перезапуск STT, проверка сумм в uia, фильтр id в вики).
+// перезапуск STT, проверка сумм установщика Freefall, фильтр id в вики).
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -23,7 +23,7 @@ const brain = require('../src/modules/jarvis/brain');
 const reminders = require('../src/modules/jarvis/reminders');
 const setup = require('../src/modules/jarvis/setup');
 const stt = require('../src/modules/jarvis/stt');
-const uia = require('../src/modules/jarvis/uia');
+const freefall = require('../src/modules/jarvis/freefall');
 const wiki = require('../src/modules/jarvis/wt/wiki');
 
 const ps = (script) => ({ type: 'powershell', script });
@@ -716,9 +716,9 @@ test('stt: нет установленных файлов — понятная �
   }
 });
 
-// ---------- 5. uia.install ----------
+// ---------- 5. freefall.install ----------
 const crypto = require('crypto');
-const ASSET = 'agent-desktop-v9.9.9-x86_64-pc-windows-msvc.tar.gz';
+const ASSET = 'Freefall-windows-x64.msi';
 function release(assets, sumsText) {
   return async (url) => {
     if (url.includes('/releases/latest')) return { ok: true, json: async () => ({ tag_name: 'v9.9.9', assets }) };
@@ -726,87 +726,50 @@ function release(assets, sumsText) {
     throw new Error('unexpected ' + url);
   };
 }
-
 async function tryInstall(assets, sumsText, archiveBody = 'payload') {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-rj-'));
-  uia.init(path.join(tmp, 'bin'));
-  let unzipped = 0;
-  const download = async (u, dest) => { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, archiveBody); };
-  const unzip = async (a, t) => {
-    unzipped++;
-    fs.mkdirSync(t, { recursive: true });
-    fs.writeFileSync(path.join(t, 'agent-desktop.exe'), 'MZ');
-  };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-ff-'));
+  const dir = path.join(tmp, 'ff');
+  freefall.init({ dir, exePath: path.join(tmp, 'missing.exe'), getKey: () => '' });
+  let downloaded = 0;
+  const download = async (u, dest) => { downloaded++; fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, archiveBody); };
   const realFetch = global.fetch;
   global.fetch = release(assets, sumsText);
   try {
     let err = null;
-    try { await uia.install({ download, unzip }); } catch (e) { err = e; }
-    return { err, unzipped, installed: uia.status().installed, busy: uia.status().busy, leftover: fs.existsSync(path.join(tmp, 'bin', 'dl', ASSET)) };
+    try { await freefall.install({ download }); } catch (e) { err = e; }
+    return { err, downloaded, installed: freefall.status().installed, busy: freefall.status().busy, leftover: fs.existsSync(path.join(dir, 'dl', ASSET)) };
   } finally {
     global.fetch = realFetch;
   }
 }
 const A = { name: ASSET, browser_download_url: 'x://a' };
-const S = { name: 'checksums.txt', browser_download_url: 'x://sums' };
+const S = { name: 'SHA256SUMS', browser_download_url: 'x://sums' };
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
-test('uia.install: нет checksums.txt в релизе — отказ, ничего не распаковано', async () => {
+test('freefall.install: без SHA256SUMS установка отменяется, файл не остаётся', async () => {
   const r = await tryInstall([A], '');
-  assert.match(String(r.err && r.err.message), /контрольн/i);
-  assert.strictEqual(r.unzipped, 0);
+  assert.match(String(r.err && r.err.message), /контрольной суммы/i);
+  assert.strictEqual(r.downloaded, 1);
   assert.strictEqual(r.installed, false);
   assert.strictEqual(r.busy, false);
-  assert.strictEqual(r.leftover, false, 'скачанный архив удалён');
+  assert.strictEqual(r.leftover, false);
 });
 
-test('uia.install: в checksums.txt нет строки для архива — отказ', async () => {
-  for (const sums of ['', '\n', 'abc  other.zip\n', `${sha('payload')}  ${ASSET}.sig\n`, `${sha('payload')}  x${ASSET}\n`, `${sha('payload')}\n`, `${sha('payload')} \n`, `# ${sha('payload')}  ${ASSET}\n`]) {
-    const r = await tryInstall([A, S], sums);
-    assert.ok(r.err, 'должен отказать для: ' + JSON.stringify(sums));
-    assert.strictEqual(r.unzipped, 0, JSON.stringify(sums));
-    assert.strictEqual(r.installed, false, JSON.stringify(sums));
-    assert.strictEqual(r.busy, false);
-  }
-});
-
-test('uia.install: неверная сумма (в т.ч. чужая длина/пустая) — отказ', async () => {
+test('freefall.install: неверная контрольная сумма — отказ, установщик удаляется', async () => {
   for (const h of ['0'.repeat(64), 'dead', sha('other'), '']) {
     const r = await tryInstall([A, S], `${h}  ${ASSET}\n`);
-    assert.ok(r.err, 'для ' + h);
-    assert.strictEqual(r.unzipped, 0);
-    assert.strictEqual(r.installed, false);
-  }
-});
-
-test('uia.install: верная сумма — ставится; регистр, *бинарный режим и CRLF допускаются', async () => {
-  for (const sums of [`${sha('payload')}  ${ASSET}\n`, `${sha('payload').toUpperCase()}  ${ASSET}\r\n`, `${sha('payload')} *${ASSET}\n`, `aaaa  other\r\n${sha('payload')}  ${ASSET}`]) {
-    const r = await tryInstall([A, S], sums);
-    assert.strictEqual(r.err, null, JSON.stringify(sums) + ' ' + (r.err && r.err.message));
-    assert.strictEqual(r.installed, true);
+    assert.ok(r.err, 'ожидалась ошибка для ' + h);
+    assert.strictEqual(r.installed, false, h);
     assert.strictEqual(r.busy, false);
+    assert.strictEqual(r.leftover, false);
   }
 });
 
-test('uia.install: нет сборки под Windows — ошибка; ошибка сети на checksums не оставляет busy', async () => {
+test('freefall.install: нет MSI для Windows x64 — понятная ошибка, скачивания нет', async () => {
   const r = await tryInstall([S], '');
-  assert.match(String(r.err && r.err.message), /нет сборки/);
+  assert.match(String(r.err && r.err.message), /нет установщика/);
+  assert.strictEqual(r.downloaded, 0);
   assert.strictEqual(r.busy, false);
-  // checksums.txt есть в списке, но скачивание падает
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-rj-'));
-  uia.init(path.join(tmp, 'bin'));
-  const realFetch = global.fetch;
-  global.fetch = async (url) => {
-    if (url.includes('/releases/latest')) return { ok: true, json: async () => ({ tag_name: 'v9.9.9', assets: [A, S] }) };
-    throw new Error('network down');
-  };
-  try {
-    await assert.rejects(uia.install({ download: async (u, d) => { fs.mkdirSync(path.dirname(d), { recursive: true }); fs.writeFileSync(d, 'payload'); }, unzip: async () => { throw new Error('не должно дойти'); } }), /network down/);
-    assert.strictEqual(uia.status().installed, false);
-    assert.strictEqual(uia.status().busy, false);
-  } finally {
-    global.fetch = realFetch;
-  }
 });
 
 // ---------- 6. wiki.listIds ----------

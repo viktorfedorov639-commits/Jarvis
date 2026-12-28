@@ -297,30 +297,30 @@ function listenCard(ov, s, save) {
     setting('Подтверждать опасные команды', 'Удаление, реестр, выключение, запуск от администратора', toggle(s.confirmDangerous, (v) => save({ confirmDangerous: v }))));
 }
 
-// agent-desktop: Jarvis управляет программами по дереву кнопок (UI Automation), без снимков экрана.
+// Freefall: Jarvis передаёт задачи внутри запущенных программ открытому агенту Freefall (UI Automation).
 function agentCard(ov, refresh) {
-  const u = ov.uia || {};
-  const out = h('span.sub', u.installed ? `✓ установлен ${u.version}` : 'не установлен — агент работает по снимкам экрана');
+  const f = ov.freefall || {};
+  const out = h('span.sub', f.installed ? '✓ установлен' : 'не установлен — Jarvis работает по снимкам экрана');
   const btn = h('button.btn.small', {
-    disabled: u.busy,
+    disabled: f.busy,
     onclick: async () => {
       btn.disabled = true;
-      out.textContent = 'Скачиваю с GitHub и проверяю контрольную сумму…';
+      out.textContent = 'Скачиваю установщик с GitHub, проверяю контрольную сумму…';
       try {
-        const r = await call('jarvis', 'uiaInstall');
-        out.textContent = `✓ установлен ${r.version}`;
-        toast('agent-desktop установлен');
+        const r = await call('jarvis', 'freefallInstall');
+        out.textContent = r.installed ? '✓ установлен' : 'не установлен';
+        toast('Freefall установлен');
         refresh();
       } catch (e) {
         out.textContent = '✗ ' + (e.message || e).replace(/^Error invoking remote method[^:]*: (Error: )?/, '');
         btn.disabled = false;
       }
     },
-  }, u.installed ? 'Обновить' : 'Скачать (≈2 МБ)');
+  }, f.installed ? 'Переустановить' : 'Скачать (≈31 МБ)');
   return h('div.card',
-    h('h2', 'Агент без снимков экрана'),
-    h('div.sub', { style: { marginBottom: '10px' } }, 'agent-desktop (Vercel Labs, открытый код): Jarvis видит кнопки и поля программ по именам и нажимает их, не двигая мышь. Быстрее и точнее снимков. Для игр и лаунчеров остаются снимки экрана.'),
-    setting('agent-desktop', null, h('div.row', out, btn)));
+    h('h2', 'Агент Freefall'),
+    h('div.sub', { style: { marginBottom: '10px' } }, 'Freefall (открытый код, MIT) — голосовой и экранный агент. Jarvis передаёт ему задачу внутри одной запущенной программы: Freefall сам смотрит на экран, нажимает кнопки и печатает через UI Automation, не двигая мышь. Для игр, лаунчеров и задач в нескольких программах остаются снимки экрана. Работает через ключ DeepSeek из раздела «Нейросеть» (deepseek-flash видит экран).'),
+    setting('Freefall', null, h('div.row', out, btn)));
 }
 
 export default function settingsCards(ov, ctx, save, refresh) {

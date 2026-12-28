@@ -13,7 +13,7 @@ const brain = require('./brain');
 const actions = require('./actions');
 const win = require('./windows');
 const agent = require('./agent');
-const uia = require('./uia');
+const freefall = require('./freefall');
 const phrases = require('./phrases');
 const usage = require('./usage');
 
@@ -195,7 +195,7 @@ const env = (my = token) => ({
   reminders: { add: addReminder, list: listReminders, remove: removeReminder },
   wt,
   agent,
-  uia,
+  freefall,
   sleep: (ms) => sleepFor(ms, my),
 });
 
@@ -206,7 +206,7 @@ async function execute(list, my = token) {
     const r = await actions.run(a, env(my));
     results.push({ type: a.type, ...r });
     if (a.type === 'powershell' || !r.ok) log('action', `${actions.describe(a)} → ${r.ok ? 'ок' : 'ошибка'}`, { detail: r.text });
-    else if (['click', 'key', 'focus_window', 'ui_do', 'ui_press', 'ui_launch'].includes(a.type)) log('action', r.text);
+    else if (['click', 'key', 'focus_window', 'freefall'].includes(a.type)) log('action', r.text);
   }
   // После действий на экране нейросеть всегда видит свежий снимок — чтобы проверить результат.
   if (my === token && list.some((a) => actions.PIXEL.has(a.type)) && !results[results.length - 1]?.shot) {
@@ -471,7 +471,7 @@ function registerHotkey() {
 
 const api = require('./api')({
   get ctx() { return ctx; }, get state() { return state; }, get build() { return build; },
-  cfg, keys, setup, uia, tts, clone, providers, stt, win, chat: () => chatLog,
+  cfg, keys, setup, freefall, tts, clone, providers, stt, win, chat: () => chatLog,
   phraseNames: () => phrases.list(cfg().phrases?.dir).map((p) => p.name),
   resetPhrases: () => phrases.reset(),
   clearChat() { chatLog = []; history.clear(); ctx.store.writeJSON(chatFile(), chatLog); },
@@ -505,7 +505,8 @@ module.exports = {
     keys.init(ctx.store);
     usage.init(ctx.store);
     setup.init(dir('bin'), (p) => ctx.emit('jarvis', 'progress', p));
-    uia.init(dir('bin', 'agent-desktop'));
+    // Freefall: ключ DeepSeek берём из зашифрованного хранилища Jarvis при каждом запуске задачи.
+    freefall.init({ getKey: () => keys.get('deepseek'), dir: dir('freefall') });
     tts.init(dir('tts'));
     clone.init(dir('clone'));
     require('../../main/protocol').setDir('jarvistts', dir('tts'));

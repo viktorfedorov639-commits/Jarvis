@@ -57,8 +57,9 @@ test('systemPrompt содержит время, обращение и прото
   assert.match(p, /«босс»/);
   assert.match(p, /War Thunder/);
   assert.match(p, /reminder_add/);
-  assert.match(p, /только ОДНО ui_\* действие/);
-  assert.match(p, /только буквальный ref из последнего реального ui_snapshot\/ui_find/);
+  assert.match(p, /"type":"freefall"/);
+  assert.match(p, /"app":"notepad"/);
+  assert.match(p, /"mode":"background"/);
 });
 
 test('напоминания: разбор времени и повторы', () => {
