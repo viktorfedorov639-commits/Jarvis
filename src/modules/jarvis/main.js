@@ -26,6 +26,8 @@ const PATCH_CHECK_MS = 3 * 3600000; // список изменений пров�
 let ctx = null;
 let hotkey = null;
 let build = 'cpu';
+let buildPending = null;
+let sttStarting = null;
 let chatLog = [];
 let pending = null; // действия, ждущие подтверждения
 let token = 0; // номер текущего запроса: устаревшие ответы не озвучиваются
@@ -315,9 +317,10 @@ async function onAudio(msg) {
   const my = token; // пока Whisper распознаёт, пользователь мог перебить — тогда фраза устарела
   let text = '';
   setState({ phase: 'thinking', heard: brain.stripWake(msg.vosk || '') || state.heard });
-  if (stt.running() && msg.wav && msg.wav.length > 3200) {
+  if (msg.wav && msg.wav.length > 3200) {
     try {
-      text = await stt.transcribe(Buffer.from(msg.wav), cfg().whisper.language);
+      if (!stt.running()) await startStt();
+      if (stt.running()) text = await stt.transcribe(Buffer.from(msg.wav), cfg().whisper.language);
     } catch (e) {
       ctx.emit('app', 'error', 'Whisper: ' + e.message);
     }
@@ -357,6 +360,8 @@ function onEar(_e, m) {
       // Новая фраза («Джарвис…» или клавиша) отменяет старый запрос. Ответ «да/нет» на подтверждение — нет.
       if (m.reason === 'confirm') stopSpeaking();
       else interrupt();
+      startStt().catch(() => {});
+      if (localVoiceWanted()) clone.warm();
       setState({ phase: m.reason === 'confirm' ? 'confirm' : 'listening', heard: '', reply: m.reason === 'confirm' ? state.reply : '', image: null, error: null });
       break;
     case 'partial':
@@ -407,18 +412,44 @@ const checkReminders = () => remind.check();
 
 // ---------- запуск компонентов ----------
 
-async function startStt() {
-  const c = cfg();
-  const st = setup.status(c, build);
-  if (!st.whisperBin || !st.whisperModel) return setState({ stt: 'missing' });
-  setState({ stt: 'loading' });
-  try {
-    await stt.start(build, c.whisper.model);
-    setState({ stt: 'ready' });
-  } catch (e) {
-    setState({ stt: 'error', error: e.message });
-    ctx.emit('app', 'error', 'Whisper: ' + e.message);
+function initialBuild() {
+  const raw = cfg().whisper.build;
+  if (raw === 'cpu' || raw === 'cuda') return raw;
+  try { return fs.existsSync(setup.whisperExe('cuda')) ? 'cuda' : 'cpu'; } catch { return 'cpu'; }
+}
+
+// Определение сборки Whisper запускается в фоне (PowerShell-опрос GPU не должен задерживать старт).
+function resolveBuildSoon() {
+  const raw = cfg().whisper.build;
+  if (raw === 'cpu' || raw === 'cuda') {
+    build = raw;
+    buildPending = null;
+    return Promise.resolve(build);
   }
+  if (!buildPending) {
+    buildPending = setup.resolveBuild(raw).then((b) => { build = b; return b; }).catch(() => build);
+  }
+  return buildPending;
+}
+
+// Whisper запускается лениво — при первом голосовом обращении, а не при старте приложения.
+function startStt() {
+  if (sttStarting) return sttStarting;
+  sttStarting = (async () => {
+    const c = cfg();
+    const b = await resolveBuildSoon();
+    const st = setup.status(c, b);
+    if (!st.whisperBin || !st.whisperModel) return setState({ stt: 'missing' });
+    setState({ stt: 'loading' });
+    try {
+      await stt.start(b, c.whisper.model);
+      setState({ stt: 'ready' });
+    } catch (e) {
+      setState({ stt: 'error', error: e.message });
+      ctx.emit('app', 'error', 'Whisper: ' + e.message);
+    }
+  })().finally(() => { sttStarting = null; });
+  return sttStarting;
 }
 
 function onDetailClose() {
@@ -457,6 +488,7 @@ const api = require('./api')({
   wt,
   wtSync: (opts) => wtService.sync(opts),
   wtPatchCheck: () => wtService.patchCheck(),
+  configEar,
 });
 
 // Локальный готовый голос Джарвиса включается сам: и в режиме Piper (без смены настроек), и в явном режиме clone.
@@ -476,8 +508,6 @@ module.exports = {
     uia.init(dir('bin', 'agent-desktop'));
     tts.init(dir('tts'));
     clone.init(dir('clone'));
-    // Если готовый голос на месте — заранее греем модель в фоне, чтобы первый ответ звучал без задержки.
-    if (localVoiceWanted()) setTimeout(() => { clone.warm(); }, 2500).unref();
     require('../../main/protocol').setDir('jarvistts', dir('tts'));
     require('../../main/protocol').setDir('jarvisimg', dir('images'));
     remind.load();
@@ -485,8 +515,9 @@ module.exports = {
     ipcMain.on('jarvis:ear', onEar);
     ipcMain.on('jarvis:detail-close', onDetailClose);
     win.enable();
-    win.createOverlay();
-    win.createEar();
+    // Окна создаём лениво: оверлей — при первом показе, «ухо» — если включено слово-активатор
+    // или когда пользователь впервые позвал Jarvis горячей клавишей.
+    if (cfg().wakeWord) win.createEar();
     registerHotkey();
     remTimer = setInterval(checkReminders, 10000);
     setTimeout(checkReminders, 3000).unref();
@@ -502,8 +533,8 @@ module.exports = {
     balTimer = setInterval(() => { refreshBalance().catch(() => {}); }, 3600000);
     balTimer.unref?.();
     setTimeout(() => { refreshBalance().catch(() => {}); }, 4000).unref();
-    build = await setup.resolveBuild(cfg().whisper.build);
-    startStt();
+    build = initialBuild();
+    resolveBuildSoon().catch(() => {});
   },
   async stop() {
     clearInterval(remTimer);
@@ -526,12 +557,19 @@ module.exports = {
     const a = now.jarvis;
     const b = prev.jarvis;
     if (a.hotkey !== b.hotkey) registerHotkey();
-    if (a.wakeWord !== b.wakeWord || a.silenceMs !== b.silenceMs || a.mic !== b.mic) configEar();
+    if (a.wakeWord !== b.wakeWord || a.silenceMs !== b.silenceMs || a.mic !== b.mic) {
+      if (a.wakeWord) win.createEar();
+      configEar();
+    }
     if (a.tts.engine !== b.tts.engine && localVoiceWanted()) clone.warm();
     if (a.whisper.build !== b.whisper.build || a.whisper.model !== b.whisper.model) {
-      build = await setup.resolveBuild(a.whisper.build);
+      const wasRunning = stt.running();
+      buildPending = null;
+      build = initialBuild();
+      resolveBuildSoon().catch(() => {});
       stt.stop();
-      startStt();
+      if (wasRunning) startStt().catch(() => {});
+      else setState({ stt: 'off' });
     }
     if (!a.overlay && b.overlay) win.toOverlay(state, false);
     if (a.provider !== b.provider) refreshBalance().catch(() => {});

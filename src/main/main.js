@@ -9,29 +9,44 @@ const tray = require('./tray');
 const shellmenu = require('./shellmenu');
 const explorerhook = require('./explorerhook');
 
-const MODULES = {
-  timeline: require('../modules/timeline/main'),
-  clipboard: require('../modules/clipboard/main'),
-  voice: require('../modules/voice/main'),
-  habits: require('../modules/habits/main'),
-  disk: require('../modules/disk/main'),
-  startup: require('../modules/startup/main'),
-  vpn: require('../modules/vpn/main'),
-  localai: require('../modules/localai/main'),
-  music: require('../modules/music/main'),
-  battery: require('../modules/battery/main'),
-  phone: require('../modules/phone/main'), // раньше Jarvis: туннель для нейросетей готов к первому вопросу
-  jarvis: require('../modules/jarvis/main'),
-  launcher: require('../modules/launcher/main'),
-  screentext: require('../modules/screentext/main'),
-  network: require('../modules/network/main'),
-  moments: require('../modules/moments/main'),
-  gamemode: require('../modules/gamemode/main'),
-  hwmon: require('../modules/hwmon/main'),
-  battles: require('../modules/battles/main'),
-  updates: require('../modules/updates/main'),
-  backup: require('../modules/backup/main'),
+// Модули подключаются лениво: при старте загружаются только включённые в настройках.
+const MODULE_IDS = [
+  'timeline', 'clipboard', 'voice', 'habits', 'disk', 'startup', 'vpn', 'localai', 'music', 'battery',
+  'phone', // раньше Jarvis: туннель для нейросетей готов к первому вопросу
+  'jarvis', 'launcher', 'screentext', 'network', 'moments', 'gamemode', 'hwmon', 'battles', 'updates', 'backup',
+];
+const MODULE_LOADERS = {
+  timeline: () => require('../modules/timeline/main'),
+  clipboard: () => require('../modules/clipboard/main'),
+  voice: () => require('../modules/voice/main'),
+  habits: () => require('../modules/habits/main'),
+  disk: () => require('../modules/disk/main'),
+  startup: () => require('../modules/startup/main'),
+  vpn: () => require('../modules/vpn/main'),
+  localai: () => require('../modules/localai/main'),
+  music: () => require('../modules/music/main'),
+  battery: () => require('../modules/battery/main'),
+  phone: () => require('../modules/phone/main'),
+  jarvis: () => require('../modules/jarvis/main'),
+  launcher: () => require('../modules/launcher/main'),
+  screentext: () => require('../modules/screentext/main'),
+  network: () => require('../modules/network/main'),
+  moments: () => require('../modules/moments/main'),
+  gamemode: () => require('../modules/gamemode/main'),
+  hwmon: () => require('../modules/hwmon/main'),
+  battles: () => require('../modules/battles/main'),
+  updates: () => require('../modules/updates/main'),
+  backup: () => require('../modules/backup/main'),
 };
+const MODULES = {};
+function loadModule(id) {
+  if (!MODULES[id]) MODULES[id] = MODULE_LOADERS[id]();
+  return MODULES[id];
+}
+
+const PERF = !!process.env.DP_PERF;
+const T0 = Date.now();
+const perf = (msg) => { if (PERF) console.log(`[perf] +${Date.now() - T0}ms ${msg}`); };
 
 const started = new Set();
 const starting = new Set();
@@ -39,6 +54,7 @@ let mainWindow = null;
 let quitting = false;
 
 protocol.registerScheme();
+perf('main loaded');
 
 // Дымовой тест работает в отдельной папке данных, чтобы не трогать настоящие.
 if (!app.isPackaged && process.env.DP_SMOKE) app.setPath('userData', path.join(process.env.DP_SMOKE, 'userdata'));
@@ -64,7 +80,7 @@ const ctx = {
   winhelper,
   mainWindow: () => mainWindow,
   // Запущенный модуль по id (или null) — для связей между модулями, например Jarvis → VPN.
-  module: (id) => (started.has(id) ? MODULES[id] : null),
+  module: (id) => (started.has(id) && MODULE_LOADERS[id] ? loadModule(id) : null),
   showMain: (route) => showMain(route),
   // Событие в интерфейс: модуль, тип, данные.
   emit(module, type, data) {
@@ -92,7 +108,9 @@ function createWindow() {
   });
   mainWindow.removeMenu();
   mainWindow.loadURL('app://local/renderer/index.html');
+  mainWindow.webContents.on('did-finish-load', () => perf('window did-finish-load'));
   mainWindow.once('ready-to-show', () => {
+    perf('window ready-to-show');
     if (!(process.argv.includes('--hidden') && s.startHidden) && !shellmenu.parseArgs(process.argv)) mainWindow.show();
   });
   mainWindow.on('close', (e) => {
@@ -203,30 +221,33 @@ function syncModules() {
   return syncChain;
 }
 
+const START_CONCURRENCY = 6;
 async function doSyncModules() {
   if (shutdown) return; // программа закрывается — ничего не запускаем
   const enabled = settings.get().modules;
-  for (const [id, mod] of Object.entries(MODULES)) {
+  // Выключенные модули останавливаем последовательно.
+  for (const id of [...started]) {
+    if (enabled[id]) continue;
     try {
-      if (enabled[id] && !started.has(id) && !starting.has(id)) {
-        // Модуль, который долго запускается (сеть или PowerShell после входа в Windows), не должен
-        // задерживать остальные: через 15 с идём дальше, а он допишется в started, когда запустится.
-        starting.add(id);
-        const run = Promise.resolve().then(() => mod.start(ctx)).then(() => {
-          started.add(id);
-          tray.refresh();
-          // Модуль выключили, пока он запускался, — останавливаем, иначе он остался бы работать.
-          if (!settings.get().modules[id]) setImmediate(syncModules);
-        }).finally(() => starting.delete(id));
-        const slow = await Promise.race([run.then(() => false), new Promise((r) => setTimeout(() => r(true), 15000).unref())]);
-        if (slow) {
-          console.error(`Модуль ${id}: запуск дольше 15 с, продолжаю без ожидания`);
-          run.catch((e) => { console.error(`Модуль ${id}:`, e); ctx.emit('app', 'error', `Модуль «${id}»: ${e.message}`); });
-        }
-      } else if (!enabled[id] && started.has(id)) {
-        await mod.stop();
-        started.delete(id);
-      }
+      await loadModule(id).stop();
+    } catch (e) {
+      console.error(`Модуль ${id} (stop):`, e);
+    }
+    started.delete(id);
+  }
+  const queue = MODULE_IDS.filter((id) => enabled[id] && !started.has(id) && !starting.has(id));
+  if (!queue.length) { tray.refresh(); return; }
+  const runOne = async (id) => {
+    const mod = loadModule(id);
+    starting.add(id);
+    const t0 = Date.now();
+    try {
+      await mod.start(ctx);
+      started.add(id);
+      tray.refresh();
+      perf(`module ${id} started in ${Date.now() - t0} ms`);
+      // Модуль выключили, пока он запускался, — останавливаем, иначе он остался бы работать.
+      if (!settings.get().modules[id]) setImmediate(syncModules);
     } catch (e) {
       // Старт упал на середине (VPN уже поднял прокси, localai — процесс): убираем то, что модуль
       // успел запустить, иначе оно переживёт выключение модуля.
@@ -234,8 +255,20 @@ async function doSyncModules() {
       started.delete(id);
       console.error(`Модуль ${id}:`, e);
       ctx.emit('app', 'error', `Модуль «${id}»: ${e.message}`);
+    } finally {
+      starting.delete(id);
     }
-  }
+  };
+  // Независимые модули стартуют параллельно (с ограничением), чтобы медленный запуск одного
+  // (сеть, PowerShell, проверка обновлений) не задерживал остальные.
+  let next = 0;
+  const workers = Array.from({ length: Math.min(START_CONCURRENCY, queue.length) }, async () => {
+    while (next < queue.length && !shutdown) {
+      const id = queue[next++];
+      if (enabled[id] && !started.has(id) && !starting.has(id)) await runOne(id);
+    }
+  });
+  await Promise.all(workers);
   tray.refresh();
 }
 
@@ -251,7 +284,7 @@ function registerIpc() {
   ipcMain.handle('app:modernMenu', (_e, action) => modernMenu(['install', 'remove'].includes(action) ? action : 'status'));
   // Единая точка вызова методов модулей: mod(id, method, ...args).
   ipcMain.handle('mod', async (_e, id, method, ...args) => {
-    const mod = MODULES[id];
+    const mod = MODULE_LOADERS[id] ? loadModule(id) : null;
     if (!mod || !mod.api || typeof mod.api[method] !== 'function') throw new Error(`Нет метода ${id}.${method}`);
     if (!started.has(id) && !mod.api[method].allowWhenStopped) throw new Error('Модуль выключен в настройках');
     return mod.api[method](...args);
@@ -273,15 +306,20 @@ async function init() {
     permission === 'media' && String(origin).startsWith('app://local'));
 
   registerIpc();
+  perf('store and settings ready');
   createWindow();
+  perf('window created');
   tray.create(ctx, MODULES, started, () => { quitting = true; app.quit(); });
   winhelper.start().catch((e) => console.error('winhelper', e));
+  // Автозагрузка могла остаться от portable-версии — при каждом старте синхронизируем путь к текущему exe.
+  applyAutostart(settings.get().autostart);
   // Обновление пересоздаёт папку установки, а закреп на панели задач может слететь — восстанавливаем.
   // Только установленная копия: при разработке (electron .) закреплять electron.exe не нужно.
   if (app.isPackaged) {
     winhelper.pinTaskbar(process.execPath).catch((e) => console.error('taskbar pin:', e.message));
   }
   await syncModules();
+  perf('modules sync finished');
   applyShellMenu(settings.get().shellMenu !== false);
   applyExplorerHotkey(settings.get().explorerHotkey !== false);
   modernMenu('auto').catch((e) => console.error('modern menu', e));
@@ -300,7 +338,7 @@ async function init() {
       // onSettings бывает асинхронным (Jarvis перезапускает распознавание): его ошибка не должна
       // становиться необработанным отказом в главном процессе.
       try {
-        const r = MODULES[id].onSettings?.(now, prev);
+        const r = loadModule(id).onSettings?.(now, prev);
         if (r && typeof r.catch === 'function') r.catch((e) => console.error(`Модуль ${id} (onSettings):`, e));
       } catch (e) {
         console.error(`Модуль ${id} (onSettings):`, e);
@@ -324,7 +362,7 @@ app.on('before-quit', (e) => {
   if (shutdown) return;
   shutdown = 'running';
   globalShortcut.unregisterAll();
-  const stops = [...started].map((id) => Promise.resolve().then(() => MODULES[id].stop()).catch((err) => console.error(`Модуль ${id} (stop):`, err)));
+  const stops = [...started].map((id) => Promise.resolve().then(() => loadModule(id).stop()).catch((err) => console.error(`Модуль ${id} (stop):`, err)));
   const limit = new Promise((r) => setTimeout(r, 6000));
   Promise.race([Promise.allSettled(stops), limit]).then(() => {
     winhelper.stop();

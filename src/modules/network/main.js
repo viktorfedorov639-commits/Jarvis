@@ -225,7 +225,8 @@ module.exports = {
     ctx = c;
     ctx.store.ensureDir('network');
     probe.restart();
-    await refreshGateway();
+    // Шлюз узнаём в фоне: PowerShell-опрос не должен задерживать запуск модуля и остальных.
+    refreshGateway().then(() => { if (viewers) ctx.emit('network', 'tick', api.overview()); }).catch(() => {});
     gameTimer = setInterval(() => gameCheck().catch(() => {}), GAME_POLL_MS);
     sync();
   },

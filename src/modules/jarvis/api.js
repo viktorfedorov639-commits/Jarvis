@@ -37,6 +37,12 @@ module.exports = function makeApi(j) {
           j.stopSpeaking();
           j.cancelTurn();
         }
+        // При выключенном слове-активаторе «ухо» ещё не создано: поднимаем его и сразу
+        // отправляем настройки (микрофон, пауза), затем команду записи.
+        if (!j.cfg().wakeWord) {
+          j.win.createEar();
+          j.configEar();
+        }
         j.win.toEar({ cmd: 'capture', reason: 'hotkey' });
       }
       return true;

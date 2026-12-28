@@ -1,6 +1,5 @@
 // Оболочка интерфейса: боковая панель, переключение модулей, тема, события из главного процесса.
 import { h, icon, toast } from './util.js';
-import settingsView from './settings.js';
 
 // Файл, брошенный мимо зоны приёма, не должен открываться вместо интерфейса.
 window.addEventListener('dragover', (e) => e.preventDefault());
@@ -54,7 +53,10 @@ function renderNav() {
 }
 
 async function loadView(id) {
-  if (id === 'settings') return settingsView;
+  if (id === 'settings') {
+    const mod = await import('app://local/renderer/settings.js');
+    return mod.default;
+  }
   const mod = await import(`app://local/modules/${id}/view.js`);
   return mod.default;
 }
@@ -102,12 +104,12 @@ window.api.on('evt', ({ module, type, data }) => {
 media.addEventListener('change', () => state.settings && applyTheme());
 
 (async function init() {
+  // Версия не критична для первого экрана — запрашиваем параллельно и не ждём её.
+  window.api.invoke('app:info').then((info) => {
+    document.getElementById('app-version').textContent = `v${info.version}`;
+  }).catch(() => {});
   state.settings = await window.api.invoke('settings:get');
   applyTheme();
-  try {
-    const info = await window.api.invoke('app:info');
-    document.getElementById('app-version').textContent = `v${info.version}`;
-  } catch { /* версия не критична */ }
   let start = 'timeline';
   try { start = localStorage.getItem('route') || start; } catch { /* по умолчанию */ }
   go(start);

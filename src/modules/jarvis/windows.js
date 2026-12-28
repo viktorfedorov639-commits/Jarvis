@@ -17,6 +17,7 @@ const prefs = {
 };
 
 function createEar() {
+  if (ear && !ear.isDestroyed()) return ear;
   ear = new BrowserWindow({ show: false, width: 300, height: 200, skipTaskbar: true, webPreferences: prefs });
   ear.loadURL('app://local/renderer/jarvis-ear.html');
   ear.on('closed', () => { ear = null; });
@@ -59,7 +60,13 @@ function sendTo(win, channel, data) {
 let disabled = false;
 function toEar(cmd) {
   if (disabled) return;
-  if (!ear) createEar();
+  // Не поднимаем скрытый renderer ради команд, которым нечего делать без «уха»
+  // (например, stopPlay при текстовом вопросе, когда звука ещё не было).
+  if (!ear || ear.isDestroyed()) {
+    const need = cmd && (cmd.cmd === 'play' || cmd.cmd === 'capture');
+    if (!need) return;
+    createEar();
+  }
   sendTo(ear, 'jarvis:cmd', cmd);
 }
 
@@ -74,10 +81,14 @@ function placeOverlay() {
 
 function toOverlay(state, enabled) {
   if (disabled) return;
-  if (!overlay) createOverlay();
+  const active = enabled && state.phase !== 'idle';
+  // В простое оверлей не создаём: окно появится при первом реальном показе.
+  if (!overlay) {
+    if (!active) return;
+    createOverlay();
+  }
   sendTo(overlay, 'jarvis:overlay', state);
   clearTimeout(hideTimer);
-  const active = enabled && state.phase !== 'idle';
   if (active) {
     if (!overlay.isVisible()) {
       placeOverlay();

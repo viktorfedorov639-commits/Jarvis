@@ -12,7 +12,9 @@ const MIC_MUTE_RESTART_MS = 2000;
 const MIC_WATCHDOG_MS = 2000;
 const MIC_STALE_MS = 5000;
 
-let cfg = { wake: true, silenceMs: 1300, mic: '' };
+// По умолчанию ждём команду config от главного процесса: при отключённом слове-активаторе
+// окно не должно само загружать Vosk-модель и открывать микрофон.
+let cfg = { wake: false, silenceMs: 1300, mic: '' };
 let model = null;
 let recognizer = null;
 let audio = null; // { ctx, stream, source, proc, track, lastFrame, watch, muteTimer }
@@ -32,7 +34,11 @@ const send = (m) => window.api.send('jarvis:ear', m);
 function newRecognizer() {
   if (recognizer) {
     try { recognizer.remove(); } catch { /* уже удалён */ }
+    recognizer = null;
   }
+  // Vosk нужен только для постоянного прослушивания и живых подсказок; при работе по горячей
+  // клавише без wake word записываем звук и отдаём его Whisper, не поднимая тяжёлую модель.
+  if (!cfg.wake || !model || !audio) return;
   recognizer = new model.KaldiRecognizer(audio.ctx.sampleRate);
   recognizer.on('partialresult', (m) => onText(m.result && m.result.partial, false));
   recognizer.on('result', (m) => onText(m.result && m.result.text, true));
@@ -44,7 +50,7 @@ async function openMic() {
   let pendingStream = null;
   let pendingCtx = null;
   opening = (async () => {
-    if (!model) model = await Vosk.createModel('app://local/models/vosk-ru.tar.gz', -1);
+    if (!model && cfg.wake) model = await Vosk.createModel('app://local/models/vosk-ru.tar.gz', -1);
     const audioC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
     const getMic = (withDevice) => navigator.mediaDevices.getUserMedia({
       video: false,
@@ -216,7 +222,7 @@ function onFrame(e) {
     ringLen += pcm.length;
     while (ring.length > 1 && ringLen - ring[0].length > PREROLL_SEC * RATE) ringLen -= ring.shift().length;
   }
-  if (capture || cfg.wake) {
+  if (recognizer && (capture || cfg.wake)) {
     try { recognizer.acceptWaveform(e.inputBuffer); } catch { /* пропуск кадра */ }
   }
 }
@@ -261,7 +267,7 @@ async function start(reason, preroll = false, seed = '') {
   ring = [];
   ringLen = 0;
   // Слово-активатор уже в буфере; для клавиши — чистый распознаватель, чтобы подсказка была только из новой фразы.
-  if (!preroll) newRecognizer();
+  if (!preroll && cfg.wake) newRecognizer();
   send({ type: 'listening', reason });
 }
 
@@ -283,7 +289,7 @@ function encodeWav(chunks, len) {
 function endCapture() {
   const c = capture;
   capture = null;
-  if (audio) newRecognizer(); // сбрасываем, чтобы та же фраза не сработала как новое «Джарвис»
+  if (audio && cfg.wake) newRecognizer(); // сбрасываем, чтобы та же фраза не сработала как новое «Джарвис»
   if (!cfg.wake) closeMic();
   return c;
 }
