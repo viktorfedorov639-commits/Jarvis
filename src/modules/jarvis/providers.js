@@ -5,6 +5,13 @@ const aifetch = require('../../main/aifetch');
 const { randomUUID } = require('crypto');
 const GIGACHAT_RQID = randomUUID();
 
+// Ключ GigaChat сначала из настроек Jarvis, затем — из окружения запуска (ваш os.environ["API_KEY"]).
+// cloud.ru: API_KEY из проекта Cloud.ru (Bearer); Сбер OAuth: API_KEY/ГIGACHAT_API_KEY тоже подойдут, если там OAuth-токен.
+function envKeyFor(id) {
+  if (!id || !String(id).startsWith('gigachat')) return '';
+  return String(process.env.API_KEY || process.env.GIGACHAT_API_KEY || process.env.GIGACHAT_OAUTH_TOKEN || '').trim();
+}
+
 const PROVIDERS = {
   anthropic: { title: 'Claude (Anthropic)', format: 'anthropic', base: 'https://api.anthropic.com/v1', model: 'claude-opus-5-5', keyUrl: 'https://console.anthropic.com/settings/keys' },
   openai: { title: 'ChatGPT (OpenAI)', format: 'openai', base: 'https://api.openai.com/v1', model: 'gpt-5', image: 'gpt-image-1', keyUrl: 'https://platform.openai.com/api-keys' },
@@ -47,7 +54,8 @@ function headers(id, key) {
     return { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' };
   }
   const h = { 'content-type': 'application/json' };
-  if (key) h.authorization = 'Bearer ' + key;
+  const cred = String(key || '').trim() || envKeyFor(id);
+  if (cred) h.authorization = 'Bearer ' + cred;
   if (id === 'openrouter') {
     h['HTTP-Referer'] = 'https://deskpilot.local';
     h['X-Title'] = 'DeskPilot Jarvis';
@@ -77,7 +85,10 @@ async function request(url, { signal, ...opts } = {}) {
 }
 
 function needKey(id, key) {
-  if (!key && !info(id).noKey && !info(id).optionalKey) throw new Error(`Не указан ключ для «${info(id).title}». Добавьте его в разделе Jarvis → Нейросеть.`);
+  const have = String(key || '').trim() || envKeyFor(id);
+  if (!have && !info(id).noKey && !info(id).optionalKey) throw new Error(`Не указан ключ для «${info(id).title}». Добавьте его в разделе Jarvis → Нейросеть, или задайте переменную окружения API_KEY (для GigaChat).`);
+  if (!String(key || '').trim() && have) return have; // сообщаем вызывающему разрешённый env-ключ
+  return key;
 }
 
 // Адрес API: из настроек (свой шлюз), иначе из каталога.
