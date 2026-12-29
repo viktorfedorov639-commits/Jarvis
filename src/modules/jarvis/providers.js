@@ -10,6 +10,7 @@ const PROVIDERS = {
   openai: { title: 'ChatGPT (OpenAI)', format: 'openai', base: 'https://api.openai.com/v1', model: 'gpt-5', image: 'gpt-image-1', keyUrl: 'https://platform.openai.com/api-keys' },
   gemini: { title: 'Gemini (Google)', format: 'openai', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-pro', image: 'imagen-4.0-generate-001', keyUrl: 'https://aistudio.google.com/apikey' },
   gigachat: { title: 'GigaChat (Сбер)', format: 'openai', base: 'https://gigachat.devices.sberbank.ru/api/v2', model: 'GigaChat-Pro', staticModels: ['GigaChat-2-Pro', 'GigaChat-2', 'GigaChat-Pro', 'GigaChat-Plus', 'GigaChat'], keyUrl: 'https://developers.sber.ru/portal/products/gigachat-api', note: 'Ключ — OAuth-токен GigaChat (Bearer). Картинки Jarvis на GigaChat не генерирует — только текст.' },
+  gigachatcloud: { title: 'GigaChat (Cloud.ru / foundation-models)', format: 'openai', base: 'https://foundation-models.api.cloud.ru/v1', model: 'GigaChat/GigaChat-4-708B-A41', staticModels: ['GigaChat/GigaChat-4-708B-A41', 'GigaChat/GigaChat-Pro', 'GigaChat/GigaChat-2-Pro', 'GigaChat/GigaChat-2', 'GigaChat/GigaChat-Plus', 'GigaChat/GigaChat'], keyUrl: 'https://console.cloud.ru/', note: 'Ключ — API-ключ проекта Cloud.ru (os.environ["API_KEY"], Bearer), не OAuth. Адрес из твоего сниппета: foundation-models.api.cloud.ru/v1.' },
   xai: { title: 'Grok (xAI)', format: 'openai', base: 'https://api.x.ai/v1', model: 'grok-4', image: 'grok-2-image', keyUrl: 'https://console.x.ai' },
   deepseek: { title: 'DeepSeek', format: 'openai', base: 'https://api.deepseek.com/v1', model: 'deepseek-flash', keyUrl: 'https://platform.deepseek.com/api_keys' },
   mistral: { title: 'Mistral', format: 'openai', base: 'https://api.mistral.ai/v1', model: 'mistral-large-latest', keyUrl: 'https://console.mistral.ai/api-keys' },
@@ -51,7 +52,7 @@ function headers(id, key) {
     h['HTTP-Referer'] = 'https://deskpilot.local';
     h['X-Title'] = 'DeskPilot Jarvis';
   }
-  if (id === 'gigachat') h.RqUID = GIGACHAT_RQID;
+  if (id === 'gigachat' || id === 'gigachatcloud') h.RqUID = GIGACHAT_RQID;
   return h;
 }
 
