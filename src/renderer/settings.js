@@ -105,6 +105,22 @@ export default {
     };
     const info = await window.api.invoke('app:info');
 
+    const updRow = () => {
+      const statusEl = h('div.sub', 'Ищу свежую сборку в %LOCALAPPDATA%\\DeskPilot\\updates');
+      const btn = h('button.btn.primary', {
+        onclick: async () => {
+          btn.disabled = true;
+          try {
+            const r = await window.api.invoke('app:checkUpdate');
+            statusEl.textContent = r && r.message ? r.message : (r ? r.status : 'ошибка');
+            if (r && r.status === 'swapped') toast('Обновление установлено — перезапуск…', 'info');
+          } catch (e) { statusEl.textContent = 'Ошибка: ' + (e.message || e); }
+          btn.disabled = false;
+        },
+      }, 'Проверить обновление');
+      return setting('Обновление', statusEl, btn);
+    };
+
     const themeTabs = h('div.tabs', ['dark', 'light', 'system'].map((t) =>
       h('button', {
         className: s.theme === t ? 'active' : '',
@@ -128,7 +144,8 @@ export default {
           modernMenuRow(),
           setting('Shift+C в Проводнике — на телефон', 'Выделите файлы и нажмите Shift+C. Работает только в окне Проводника, в остальных программах клавиши не трогает', toggle(s.explorerHotkey !== false, (v) => save({ explorerHotkey: v }))),
           setting('Папка с данными', 'Всё хранится только на этом компьютере',
-            h('button.btn', { onclick: () => window.api.invoke('app:openData') }, 'Открыть'))),
+            h('button.btn', { onclick: () => window.api.invoke('app:openData') }, 'Открыть')),
+          updRow()),
         h('div.card',
           h('h2', 'Модули'),
           MODULES.map((m) => setting(m.title, null, toggle(s.modules[m.id], (v) => save({ modules: { [m.id]: v } }))))),

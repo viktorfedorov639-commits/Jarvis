@@ -73,9 +73,15 @@ function userRoots() {
 function reindex() {
   if (indexing) return;
   indexing = true;
+  let acc = [];
   const w = new Worker(workerPath(), { workerData: { roots: userRoots(), max: 200000, depth: 7 } });
-  w.once('message', (list) => { files = list; indexedAt = Date.now(); indexing = false; w.terminate(); });
-  w.once('error', () => { indexing = false; });
+  w.on('message', (msg) => {
+    if (!msg || !msg.t) return;
+    if (msg.t === 'chunk') { acc = acc.concat(msg.items); return; }
+    if (msg.t === 'done') { files = acc; indexedAt = Date.now(); indexing = false; w.terminate(); }
+  });
+  w.on('error', () => { indexing = false; });
+  w.on('exit', () => { if (indexing) { indexing = false; } });
 }
 
 // Everything: поиск по всем дискам за миллисекунды (нужны запущенный Everything и es.exe).
@@ -153,8 +159,9 @@ async function search(query) {
     if (!found) {
       source = '';
       const scored = [];
-      for (const [p, dir] of files) {
-        const s = best(q, path.basename(p));
+      for (const f of files) {
+        const p = f[0], dir = f[1], base = f[2] || path.basename(p);
+        const s = best(q, base);
         if (s >= 60) scored.push([p, dir, s]);
         if (scored.length > 2000) break;
       }

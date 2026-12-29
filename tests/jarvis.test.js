@@ -57,6 +57,8 @@ test('systemPrompt содержит время, обращение и прото
   assert.match(p, /«босс»/);
   assert.match(p, /War Thunder/);
   assert.match(p, /reminder_add/);
+  assert.match(p, /"type":"wmc"/);
+  assert.match(p, /Windows-MCP/);
   assert.match(p, /"type":"freefall"/);
   assert.match(p, /"app":"notepad"/);
   assert.match(p, /"mode":"background"/);

@@ -14,6 +14,7 @@ const actions = require('./actions');
 const win = require('./windows');
 const agent = require('./agent');
 const freefall = require('./freefall');
+const winmcp = require('./winmcp');
 const phrases = require('./phrases');
 const usage = require('./usage');
 
@@ -115,7 +116,7 @@ function interrupt() {
 }
 
 // «Подробнее» (PageDown) — окно слева с развёрнутым ответом, таблицей сравнения или картинкой.
-const detail = require('./detail')({ cfg, win, history, brain, askModel: () => askModel() });
+const detail = require('./detail')({ cfg, win, history, brain, askModel: () => askModel('normal') });
 
 // Итоговая реплика: в лог, на оверлей, голосом; потом — ждать ответа или вернуться в покой.
 async function reply(say, text, { then = null, image = null, my = token, compare = null } = {}) {
@@ -130,6 +131,12 @@ async function reply(say, text, { then = null, image = null, my = token, compare
   else setState({ phase: 'idle' });
 }
 
+// Режим хода на автомате: compare (короткий контекст для сравнения техники: wt_find + карточки, без wt_xray без спроса)
+// или normal (чат + многозадачный агентский цикл). recentText — хвост истории; возобновление агентской задачи всегда normal.
+function currentMode(text) {
+  return brain.turnMode(text, history.messages().map((m) => m.content).join('\n'));
+}
+
 // ---------- мышление ----------
 
 // Учёт токенов: каждый ответ нейросети (с usage) попадает в usage.json и обновляет счётчик в интерфейсе.
@@ -138,16 +145,18 @@ function recordUsage(u) {
   ctx.emit('jarvis', 'usage', usage.summary());
 }
 
-async function askModel() {
+async function askModel(mode = 'normal') {
   const c = cfg();
   const model = c.models[c.provider] || providers.info(c.provider).model;
   llmAbort = new AbortController();
+  const system = brain.systemPrompt({ address: c.address, pinned, phrases: phrasesOn() ? phrases.list(c.phrases.dir).map((p) => p.name) : [] }) + (mode === 'compare' ? brain.compareNote() : '');
   return providers.chat(c.provider, {
     signal: llmAbort.signal,
     key: keys.get(c.provider),
     model,
+    maxTokens: mode === 'compare' ? 1200 : 4000,
     base: c.provider === 'custom' ? c.customBase : undefined,
-    system: brain.systemPrompt({ address: c.address, pinned, phrases: phrasesOn() ? phrases.list(c.phrases.dir).map((p) => p.name) : [] }),
+    system,
     messages: history.messages(),
     onUsage: recordUsage,
   });
@@ -196,6 +205,7 @@ const env = (my = token) => ({
   wt,
   agent,
   freefall,
+  winmcp,
   sleep: (ms) => sleepFor(ms, my),
 });
 
@@ -206,7 +216,7 @@ async function execute(list, my = token) {
     const r = await actions.run(a, env(my));
     results.push({ type: a.type, ...r });
     if (a.type === 'powershell' || !r.ok) log('action', `${actions.describe(a)} → ${r.ok ? 'ок' : 'ошибка'}`, { detail: r.text });
-    else if (['click', 'key', 'focus_window', 'freefall'].includes(a.type)) log('action', r.text);
+    else if (['click', 'key', 'focus_window', 'freefall', 'wmc', 'ui_click', 'ui_settext', 'ui_focus'].includes(a.type)) log('action', r.text);
   }
   // После действий на экране нейросеть всегда видит свежий снимок — чтобы проверить результат.
   if (my === token && list.some((a) => actions.PIXEL.has(a.type)) && !results[results.length - 1]?.shot) {
@@ -227,14 +237,14 @@ const fmtResults = (rs, task = '') => (task ? `ЗАДАЧА ПОЛЬЗОВАТЕ
   rs.map((r, i) => `${i + 1}. ${r.type}: ${r.ok ? 'успешно' : 'ошибка'}\n${r.text}`).join('\n');
 const lastShot = (rs) => [...rs].reverse().find((r) => r.shot)?.shot || null;
 
-async function loop(my, task = '') {
+async function loop(my, task = '', mode = 'normal') {
   const address = cfg().address;
   const started = Date.now();
   let limit = 4;
   let agentMode = false;
   for (let round = 0; round < limit; round++) {
     if (agentMode && Date.now() - started > AGENT_TIME_MS) return reply(`Задача заняла слишком много времени, ${address}, остановился.`, '', { my });
-    const r = brain.parseReply(await askModel());
+    const r = brain.parseReply(await askModel(mode));
     if (my !== token) return;
     history.push('assistant', JSON.stringify({ say: r.say, text: r.text, actions: r.actions }));
     const danger = cfg().confirmDangerous ? r.actions.filter(actions.isDangerous) : [];
@@ -276,8 +286,9 @@ async function converse(text, { speakIt = true } = {}) {
   log('user', text);
   history.push('user', text);
   setState({ phase: 'thinking', heard: text, reply: '', image: null, error: null });
+  const mode = currentMode(text);
   try {
-    await loop(my, text);
+    await loop(my, text, mode);
   } catch (e) {
     if (my !== token) return; // оборвали перебиванием — это не ошибка
     log('error', e.message);
@@ -471,11 +482,11 @@ function registerHotkey() {
 
 const api = require('./api')({
   get ctx() { return ctx; }, get state() { return state; }, get build() { return build; },
-  cfg, keys, setup, freefall, tts, clone, providers, stt, win, chat: () => chatLog,
+  cfg, keys, setup, freefall, winmcp, tts, clone, providers, stt, win, chat: () => chatLog,
   phraseNames: () => phrases.list(cfg().phrases?.dir).map((p) => p.name),
   resetPhrases: () => phrases.reset(),
   clearChat() { chatLog = []; history.clear(); ctx.store.writeJSON(chatFile(), chatLog); },
-  converse, confirmPending, hasPending: () => !!pending, stopSpeaking, speak, startStt, listReminders, removeReminder, addReminder,
+  converse, confirmPending, confirmEnter: () => confirmPending(true), hasPending: () => !!pending, stopSpeaking, speak, startStt, listReminders, removeReminder, addReminder,
   previewDone: () => { if (state.phase === 'speaking') setState({ phase: 'idle' }); },
   cancelTurn: () => interrupt(),
   toggleDetail: () => detail.toggle(),
@@ -507,6 +518,8 @@ module.exports = {
     setup.init(dir('bin'), (p) => ctx.emit('jarvis', 'progress', p));
     // Freefall: ключ DeepSeek берём из зашифрованного хранилища Jarvis при каждом запуске задачи.
     freefall.init({ getKey: () => keys.get('deepseek'), dir: dir('freefall') });
+    // Windows-MCP: сервер запускается лениво при первом ui-действии без снимков экрана.
+    winmcp.init();
     tts.init(dir('tts'));
     clone.init(dir('clone'));
     require('../../main/protocol').setDir('jarvistts', dir('tts'));
@@ -551,6 +564,7 @@ module.exports = {
     interrupt(); // запрос к нейросети и речь не должны пережить выключение модуля
     stt.stop();
     clone.stop();
+    winmcp.stop();
     win.destroy();
     state = { ...state, phase: 'idle' };
   },

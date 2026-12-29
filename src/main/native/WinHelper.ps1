@@ -447,6 +447,244 @@ public static class DPAudio {
 Add-Type -TypeDefinition $src -Language CSharp
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
+# ---- UI Automation: дерево элементов окна и действия по нему — без снимков экрана ----
+# Сборки .NET грузятся при первом вызове: на старте помощника это не нужно.
+$script:uiaReady = $false
+$script:uiMap = @{}   # номер элемента в последнем дереве → AutomationElement
+$script:uiSeq = 0
+function Init-Uia {
+  if ($script:uiaReady) { return }
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+  $refs = @(
+    [System.Windows.Automation.AutomationElement].Assembly.Location,
+    [System.Windows.Automation.ControlType].Assembly.Location,
+    [System.Windows.Rect].Assembly.Location
+  )
+  # Invoke в отдельном потоке: если кнопка открывает модальное окно, вызов не блокирует помощника.
+  Add-Type -TypeDefinition @'
+using System;
+using System.Threading;
+using System.Windows.Automation;
+public static class DPUia {
+  public static string Invoke(AutomationElement el) {
+    string err = null;
+    var t = new Thread(delegate() {
+      try { ((InvokePattern)el.GetCurrentPattern(InvokePattern.Pattern)).Invoke(); }
+      catch (Exception e) { err = e.Message; }
+    });
+    t.IsBackground = true;
+    t.SetApartmentState(ApartmentState.STA);
+    t.Start();
+    if (!t.Join(2500)) return "invoke";
+    if (err != null) throw new Exception(err);
+    return "invoke";
+  }
+}
+'@ -ReferencedAssemblies $refs
+  $script:uiaReady = $true
+}
+function Get-UiWindow([string]$title, [long]$hwnd) {
+  Init-Uia
+  if ($hwnd -ne 0) { return [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd) }
+  if ($title) {
+    $all = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    $first = $null
+    foreach ($w in $all) {
+      try {
+        $n = $w.Current.Name
+        if ($n -and $n.IndexOf($title, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+          if (-not $w.Current.IsOffscreen) { return $w }
+          if ($null -eq $first) { $first = $w }
+        }
+      } catch { }
+    }
+    if ($null -ne $first) { return $first }
+    throw "Окно с «$title» не найдено"
+  }
+  return [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][DPWin]::Foreground())
+}
+function Get-UiPatterns($e) {
+  $set = @{}
+  try { foreach ($p in $e.GetSupportedPatterns()) { $set[$p.ProgrammaticName] = $true } } catch { }
+  return $set
+}
+function Add-UiNode($e, [int]$level, [int]$maxDepth, [int]$maxEls, $lines) {
+  if ($script:uiSeq -ge $maxEls) { return }
+  $c = $null
+  try { $c = $e.Current } catch { return }
+  $pats = Get-UiPatterns $e
+  $name = ([string]$c.Name) -replace '\s+', ' '
+  if ($name.Length -gt 80) { $name = $name.Substring(0, 80) + '…' }
+  $aid = [string]$c.AutomationId
+  if ($aid.Length -gt 40) { $aid = $aid.Substring(0, 40) }
+  $type = ($c.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+  $interactive = $pats.ContainsKey('InvokePatternIdentifiers.Pattern') -or $pats.ContainsKey('TogglePatternIdentifiers.Pattern') -or $pats.ContainsKey('ValuePatternIdentifiers.Pattern') -or $pats.ContainsKey('SelectionItemPatternIdentifiers.Pattern') -or $pats.ContainsKey('ExpandCollapsePatternIdentifiers.Pattern') -or $pats.ContainsKey('RangeValuePatternIdentifiers.Pattern')
+  $show = ($name -ne '') -or ($aid -ne '') -or $interactive -or ($type -eq 'Document')
+  if ($show) {
+    $idx = $script:uiSeq
+    $script:uiSeq++
+    $script:uiMap[$idx] = $e
+    $state = @()
+    if (-not $c.IsEnabled) { $state += 'disabled' }
+    if ($c.IsOffscreen) { $state += 'offscreen' }
+    if ($c.HasKeyboardFocus) { $state += 'focused' }
+    if ($pats.ContainsKey('TogglePatternIdentifiers.Pattern')) {
+      try { $tp = [System.Windows.Automation.TogglePattern]($e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)); $state += $tp.Current.ToggleState.ToString().ToLower() } catch { }
+    }
+    if ($pats.ContainsKey('ExpandCollapsePatternIdentifiers.Pattern')) {
+      try { $ec = [System.Windows.Automation.ExpandCollapsePattern]($e.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)); if ($ec.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $state += 'expanded' } } catch { }
+    }
+    $val = ''
+    if ($pats.ContainsKey('ValuePatternIdentifiers.Pattern')) {
+      try {
+        $vp = [System.Windows.Automation.ValuePattern]($e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern))
+        if ($vp.Current.IsReadOnly) { $state += 'readonly' }
+        if ($vp.Current.IsPassword) { $val = ' = "•••"' }
+        else {
+          $v = ([string]$vp.Current.Value) -replace '\s+', ' '
+          if ($v.Length -gt 100) { $v = $v.Substring(0, 100) + '…' }
+          if ($v) { $val = ' = "' + $v.Replace('"', "'") + '"' }
+        }
+      } catch { }
+    }
+    $line = ('  ' * $level) + "[$idx] $type"
+    if ($name) { $line += ' "' + $name.Replace('"', "'") + '"' }
+    if ($aid) { $line += ' #' + $aid }
+    if ($state.Count) { $line += ' (' + ($state -join ', ') + ')' }
+    $line += $val
+    $lines.Add($line)
+  }
+  if ($level -lt $maxDepth -and $script:uiSeq -lt $maxEls) {
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $child = $null
+    try { $child = $walker.GetFirstChild($e) } catch { }
+    while ($null -ne $child -and $script:uiSeq -lt $maxEls) {
+      Add-UiNode $child ($level + 1) $maxDepth $maxEls $lines
+      $next = $null
+      try { $next = $walker.GetNextSibling($child) } catch { }
+      $child = $next
+    }
+  }
+}
+function Get-UiSnapshot($m) {
+  Init-Uia
+  $title = [string]$m.title
+  $hwnd = 0; if ($null -ne $m.hwnd) { $hwnd = [long]$m.hwnd }
+  $win = Get-UiWindow $title $hwnd
+  $maxDepth = 6; if ($null -ne $m.depth) { $maxDepth = [Math]::Max(1, [Math]::Min(14, [int]$m.depth)) }
+  $maxEls = 200; if ($null -ne $m.max) { $maxEls = [Math]::Max(10, [Math]::Min(500, [int]$m.max)) }
+  $script:uiMap = @{}
+  $script:uiSeq = 0
+  $lines = New-Object System.Collections.Generic.List[string]
+  $wc = $win.Current
+  $proc = ''; try { $proc = [System.Diagnostics.Process]::GetProcessById($wc.ProcessId).ProcessName } catch { }
+  $lines.Add("Окно: «$($wc.Name)» ($proc, hwnd=$($wc.NativeWindowHandle))")
+  Add-UiNode $win 0 $maxDepth $maxEls $lines
+  try {
+    $fn = [string][System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name
+    if ($fn) { $fn = ($fn -replace '\s+', ' '); if ($fn.Length -gt 80) { $fn = $fn.Substring(0, 80) + '…' }; $lines.Add("Фокус: $fn") }
+  } catch { }
+  if ($script:uiSeq -ge $maxEls) { $lines.Add("…показаны первые $maxEls элементов — уточни окно или depth/max") }
+  return ($lines -join "`n")
+}
+# Элемент по номеру из последнего дерева или по селектору (title/name/role/id/nth) без него.
+function Get-UiElement($m) {
+  if ($null -ne $m.index -and "$($m.index)" -ne '') {
+    $i = [int]$m.index
+    if ($script:uiMap.ContainsKey($i)) { return $script:uiMap[$i] }
+    throw "Элемент [$i] не найден в последнем дереве. Сначала вызови ui_tree."
+  }
+  Init-Uia
+  $title = [string]$m.title
+  $hwnd = 0; if ($null -ne $m.hwnd) { $hwnd = [long]$m.hwnd }
+  $win = Get-UiWindow $title $hwnd
+  $name = [string]$m.name
+  $role = [string]$m.role
+  $aid = [string]$m.aid
+  if (-not $name -and -not $role -and -not $aid) { throw 'Укажи index или селектор name/role/id' }
+  $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  $hits = New-Object System.Collections.Generic.List[object]
+  foreach ($e in $all) {
+    try {
+      $c = $e.Current
+      $t = ($c.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+      if ($role -and $t -ine $role) { continue }
+      if ($aid -and $c.AutomationId -ine $aid) { continue }
+      if ($name -and ([string]$c.Name).IndexOf($name, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+      $hits.Add($e)
+    } catch { }
+  }
+  if ($hits.Count -eq 0) { throw "Элемент не найден (name='$name', role='$role', aid='$aid')" }
+  $visible = @($hits | Where-Object { try { -not $_.Current.IsOffscreen } catch { $false } })
+  if ($visible.Count -gt 0) { $hits = $visible }
+  if ($name) {
+    $exact = @($hits | Where-Object { try { $_.Current.Name -ieq $name } catch { $false } })
+    if ($exact.Count -gt 0) { $hits = $exact }
+  }
+  $nth = 0; if ($null -ne $m.nth) { $nth = [int]$m.nth }
+  if ($nth -lt 0 -or $nth -ge $hits.Count) { throw "Найдено $($hits.Count) элементов, nth=$nth вне диапазона" }
+  return $hits[$nth]
+}
+function Get-UiLabel($e) {
+  try {
+    $c = $e.Current
+    $t = ($c.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+    $n = ([string]$c.Name) -replace '\s+', ' '
+    if ($n.Length -gt 60) { $n = $n.Substring(0, 60) + '…' }
+    if ($n) { return "$t «$n»" }
+    return $t
+  } catch { return 'элемент' }
+}
+function Invoke-UiClick($m) {
+  $e = Get-UiElement $m
+  $label = Get-UiLabel $e
+  $button = 'left'; if ($m.button) { $button = [string]$m.button }
+  $dbl = [bool]$m.double
+  $pats = Get-UiPatterns $e
+  try {
+    if ($pats.ContainsKey('InvokePatternIdentifiers.Pattern')) { $null = [DPUia]::Invoke($e); return "Нажато: $label (InvokePattern)" }
+    if ($pats.ContainsKey('TogglePatternIdentifiers.Pattern')) {
+      $tp = [System.Windows.Automation.TogglePattern]($e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern))
+      $tp.Toggle(); return "Переключено: $label (TogglePattern)"
+    }
+    if ($pats.ContainsKey('SelectionItemPatternIdentifiers.Pattern')) {
+      $sp = [System.Windows.Automation.SelectionItemPattern]($e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern))
+      $sp.Select(); return "Выбрано: $label (SelectionItemPattern)"
+    }
+    if ($pats.ContainsKey('ExpandCollapsePatternIdentifiers.Pattern')) {
+      $ec = [System.Windows.Automation.ExpandCollapsePattern]($e.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern))
+      if ($ec.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $ec.Collapse(); return "Свернуто: $label (ExpandCollapsePattern)" }
+      $ec.Expand(); return "Развернуто: $label (ExpandCollapsePattern)"
+    }
+  } catch { }
+  # Запасной путь — клик мышью в центр элемента (если шаблон недоступен или упал).
+  $r = $e.Current.BoundingRectangle
+  if ($r.IsEmpty -or $r.Width -lt 1 -or $r.Height -lt 1) { throw "Элемент $label не поддерживает программное нажатие и не имеет координат" }
+  $x = [int]($r.Left + $r.Width / 2); $y = [int]($r.Top + $r.Height / 2)
+  $null = [DPWin]::Click($x, $y, $button, $dbl)
+  return "Клик мышью: $label в ($x,$y)"
+}
+function Set-UiText($m) {
+  $e = Get-UiElement $m
+  $label = Get-UiLabel $e
+  $text = [string]$m.text
+  $pats = Get-UiPatterns $e
+  if ($pats.ContainsKey('ValuePatternIdentifiers.Pattern')) {
+    $vp = [System.Windows.Automation.ValuePattern]($e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern))
+    if (-not $vp.Current.IsReadOnly) { $vp.SetValue($text); return "Текст вписан: $label (ValuePattern)" }
+  }
+  try { $e.SetFocus() } catch { }
+  $null = [DPWin]::Keys('ctrl+a')
+  $null = [DPWin]::TypeText($text)
+  return "Текст напечатан: $label (фокус, Ctrl+A, ввод)"
+}
+function Set-UiFocus($m) {
+  $e = Get-UiElement $m
+  $label = Get-UiLabel $e
+  try { $e.SetFocus() } catch { $r = $e.Current.BoundingRectangle; if (-not $r.IsEmpty) { $null = [DPWin]::Click([int]($r.Left + $r.Width / 2), [int]($r.Top + $r.Height / 2), 'left', $false) } else { throw } }
+  return "Фокус: $label"
+}
+
 # ---- Распознавание текста (Windows.Media.Ocr, WinRT). Типы грузим при первом вызове. ----
 $script:ocrReady = $false
 function Init-Ocr {
@@ -550,6 +788,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'keys' { [DPWin]::Keys([string]$m.keys) }
       'windows' { ,([DPWin]::Windows().ToArray()) }
       'activate' { [DPWin]::Activate([string]$m.title) }
+      'uitree' { Get-UiSnapshot $m }
+      'uiclick' { Invoke-UiClick $m }
+      'uisettext' { Set-UiText $m }
+      'uifocus' { Set-UiFocus $m }
       'ocrlangs' { Get-OcrLangs }
       'lscert' {
         # Самоподписанный сертификат для LocalSend (HTTPS): создаётся в памяти, в хранилище Windows не попадает.

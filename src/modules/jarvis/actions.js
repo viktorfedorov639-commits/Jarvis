@@ -128,6 +128,7 @@ function describe(a) {
   if (a.description) return String(a.description);
   if (a.type === 'powershell') return 'выполнить команду: ' + String(a.script || '').slice(0, 120);
   if (a.type === 'freefall') return 'Freefall: ' + String(a.text || '').slice(0, 120);
+  if (a.type === 'wmc') return 'Windows-MCP: ' + String(a.tool || '');
   return a.type;
 }
 
@@ -209,11 +210,12 @@ function systemInfo() {
 }
 
 // Действия агента: меняют экран — после них Jarvis сам делает свежий снимок для нейросети.
-const AGENT = new Set(['screen', 'click', 'scroll', 'key', 'wait', 'focus_window', 'windows', 'freefall']);
+const AGENT = new Set(['screen', 'click', 'scroll', 'key', 'wait', 'focus_window', 'windows', 'freefall', 'wmc',
+  'ui_tree', 'ui_click', 'ui_settext', 'ui_focus']);
 // Из них по пикселям (после них нужен свежий снимок экрана); ui_* смотрят через дерево элементов.
 const PIXEL = new Set(['screen', 'click', 'scroll', 'key', 'wait', 'focus_window', 'windows']);
 
-// env: { ctx, reminders: {add, list, remove}, image(prompt), tmpDir, wt: {wiki, news, live}, agent: {capture, toScreen}, freefall, sleep(ms) }
+// env: { ctx, reminders: {add, list, remove}, image(prompt), tmpDir, wt: {wiki, news, live}, agent: {capture, toScreen}, freefall, winmcp, sleep(ms) }
 // Возвращает { ok, text, report } — report: результат нужно показать нейросети для ответа.
 async function run(a, env) {
   try {
@@ -349,6 +351,26 @@ async function run(a, env) {
         const list = await env.ctx.winhelper.windows();
         return { ok: true, report: true, text: 'Открытые окна:\n' + (Array.isArray(list) ? list.join('\n') : String(list)) };
       }
+      // ---- агент: приложение через UI Automation (текстовое дерево, без снимков экрана) ----
+      case 'ui_tree': {
+        const tree = await env.ctx.winhelper.uiTree({ title: a.title, hwnd: a.hwnd, depth: a.depth, max: a.max });
+        return { ok: true, report: true, text: String(tree) };
+      }
+      case 'ui_click': {
+        const how = await env.ctx.winhelper.uiClick({ index: a.index, title: a.title, name: a.name, role: a.role, aid: a.aid, nth: a.nth, button: a.button, double: !!a.double });
+        return { ok: true, report: true, text: String(how) };
+      }
+      case 'ui_settext': {
+        const how = await env.ctx.winhelper.uiSetText({ index: a.index, title: a.title, name: a.name, role: a.role, aid: a.aid, nth: a.nth, text: String(a.text ?? '') });
+        return { ok: true, report: true, text: String(how) };
+      }
+      case 'ui_focus': {
+        const how = await env.ctx.winhelper.uiFocus({ index: a.index, title: a.title, name: a.name, role: a.role, aid: a.aid, nth: a.nth });
+        return { ok: true, report: true, text: String(how) };
+      }
+      // ---- Windows-MCP: UI Automation без снимков экрана ----
+      case 'wmc':
+        return { report: true, ...(await env.winmcp.callTool(a.tool, a.args || {})) };
       // ---- агент Freefall: задача внутри одной программы ----
       case 'freefall':
         return { report: true, ...(await env.freefall.runTask(a)) };

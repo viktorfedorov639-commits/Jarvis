@@ -10,10 +10,12 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/*.test.js",
+    "uia": "node scripts/uia.js",
     "models": "node scripts/fetch-models.js",
     "presentmon": "node scripts/fetch-presentmon.js",
     "phone": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-phone.ps1 assembleDebug",
     "build": "electron-builder --win nsis portable",
+    "postbuild": "node scripts/stage-local-update.js",
     "dist": "npm run models && npm run presentmon && npm run build"
   },
   "dependencies": {

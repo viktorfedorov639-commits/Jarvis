@@ -196,6 +196,12 @@ const listeners = new Set();
 // Версия формата настроек — для однократных миграций старых settings.json.
 const SCHEMA = 1;
 
+// На выходе: дожимаем запись настроек на диск сразу (запись и так мгновенная, см. update).
+function flush() {
+  if (!current) return;
+  try { store.writeJSON(file(), current); } catch (e) { console.error('Настройки не записаны:', e.message); }
+}
+
 function file() {
   return store.dataPath('settings.json');
 }
@@ -243,4 +249,4 @@ function onChange(fn) {
   listeners.add(fn);
 }
 
-module.exports = { DEFAULTS, load, get, update, onChange, merge };
+module.exports = { DEFAULTS, load, get, update, onChange, merge, flush };

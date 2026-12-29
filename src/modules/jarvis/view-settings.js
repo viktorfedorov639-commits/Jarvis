@@ -297,6 +297,32 @@ function listenCard(ov, s, save) {
     setting('Подтверждать опасные команды', 'Удаление, реестр, выключение, запуск от администратора', toggle(s.confirmDangerous, (v) => save({ confirmDangerous: v }))));
 }
 
+// Windows-MCP: дерево элементов UI Automation без снимков экрана.
+function winmcpCard(ov, refresh) {
+  const w = ov.winmcp || {};
+  const out = h('span.sub', w.installed ? (w.running ? '✓ установлен, сервер запущен' : '✓ установлен') : 'не установлен');
+  const btn = h('button.btn.small', {
+    disabled: w.busy,
+    onclick: async () => {
+      btn.disabled = true;
+      out.textContent = 'Устанавливаю Windows-MCP (Python 3.14 и зависимости)…';
+      try {
+        const r = await call('jarvis', 'winmcpInstall');
+        out.textContent = r.installed ? '✓ установлен' : 'не установлен';
+        toast('Windows-MCP установлен');
+        refresh();
+      } catch (e) {
+        out.textContent = '✗ ' + (e.message || e).replace(/^Error invoking remote method[^:]*: (Error: )?/, '');
+        btn.disabled = false;
+      }
+    },
+  }, w.installed ? 'Обновить' : 'Установить');
+  return h('div.card',
+    h('h2', 'Агент без скриншотов (Windows-MCP)'),
+    h('div.sub', { style: { marginBottom: '10px' } }, 'Windows-MCP (CursorTouch, MIT) — MCP-сервер с UI Automation: отдаёт Jarvis текстовое дерево окон и элементов с метками [#N], по которым можно нажимать кнопки, вводить текст, переключать окна и ждать появления элементов. По умолчанию работает без снимков экрана: Snapshot вызывается с use_vision=false, а Screenshot, PowerShell, FileSystem, Registry и Process отключены. Для игр и картинок остаются снимки экрана; Freefall — как экранный агент для сложных задач внутри одной программы.'),
+    setting('Windows-MCP', null, h('div.row', out, btn)));
+}
+
 // Freefall: Jarvis передаёт задачи внутри запущенных программ открытому агенту Freefall (UI Automation).
 function agentCard(ov, refresh) {
   const f = ov.freefall || {};
@@ -329,5 +355,5 @@ export default function settingsCards(ov, ctx, save, refresh) {
     await save(patch);
     toast('Сохранено');
   };
-  return [aiCard(ov, s, wrapped, refresh), voiceCard(ov, s, wrapped, refresh), listenCard(ov, s, wrapped), agentCard(ov, refresh)];
+  return [aiCard(ov, s, wrapped, refresh), voiceCard(ov, s, wrapped, refresh), listenCard(ov, s, wrapped), winmcpCard(ov, refresh), agentCard(ov, refresh)];
 }

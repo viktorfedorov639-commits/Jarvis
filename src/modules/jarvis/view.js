@@ -78,8 +78,10 @@ function chatCard() {
     await call('jarvis', 'ask', t, speakTyped);
   };
   input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { confirmBar(false); if (ov.state.phase === 'confirm') call('jarvis', 'confirm', false); return; }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      if (ov.state.phase === 'confirm') { call('jarvis', 'confirm', true); confirmBar(false); return; }
       sendIt();
     }
   });

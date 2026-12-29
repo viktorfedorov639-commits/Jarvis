@@ -14,6 +14,7 @@ module.exports = function makeApi(j) {
         keys: j.keys.masks(),
         setup: j.setup.status(c, j.build),
         freefall: j.freefall.status(),
+        winmcp: j.winmcp.status(),
         whisperModels: j.setup.WHISPER_MODELS,
         whisperBuilds: j.setup.WHISPER_BUILDS,
         piperVoices: j.setup.PIPER_VOICES,
@@ -94,6 +95,9 @@ module.exports = function makeApi(j) {
       await j.startStt();
       return j.setup.status(j.cfg(), j.build);
     },
+    // Windows-MCP: дерево UI Automation без снимков экрана.
+    winmcpStatus: () => j.winmcp.status(),
+    async winmcpInstall() { return j.winmcp.install(); },
     // Freefall: агент для задач внутри запущенных программ (UI Automation).
     freefallStatus: () => j.freefall.status(),
     async freefallInstall() {

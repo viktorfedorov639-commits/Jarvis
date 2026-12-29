@@ -8,8 +8,10 @@ const STATUS = {
   idle: 'Jarvis',
 };
 let lastImage = null;
+let phase = 'idle';
 
 window.api.on('jarvis:overlay', (s) => {
+  phase = s.phase;
   const listening = s.phase === 'listening' || s.phase === 'confirm';
   $('glow').className = 'glow' + (listening ? ' on' : '') + (s.phase === 'confirm' ? ' confirm' : '');
   const card = $('card');
@@ -30,4 +32,18 @@ window.api.on('jarvis:overlay', (s) => {
     }
   }
   if (s.phase === 'idle' && !s.reply && !s.heard) card.className = 'card';
+});
+
+// Enter поверх любого приложения подтверждает опасное действие (режим confirm), Escape — отменяет.
+document.addEventListener('keydown', (e) => {
+  if (phase !== 'confirm') return;
+  if (e.key === 'Enter' || e.key === 'NumpadEnter') {
+    e.preventDefault();
+    e.stopPropagation();
+    window.api.mod('jarvis', 'confirm', true);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    window.api.mod('jarvis', 'confirm', false);
+  }
 });

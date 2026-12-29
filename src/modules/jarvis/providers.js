@@ -2,11 +2,14 @@
 // Почти все провайдеры совместимы с OpenAI API, отдельно — Anthropic (Claude).
 // Запросы идут через aifetch: если в модуле VPN включён туннель для нейросетей — через него.
 const aifetch = require('../../main/aifetch');
+const { randomUUID } = require('crypto');
+const GIGACHAT_RQID = randomUUID();
 
 const PROVIDERS = {
   anthropic: { title: 'Claude (Anthropic)', format: 'anthropic', base: 'https://api.anthropic.com/v1', model: 'claude-opus-5-5', keyUrl: 'https://console.anthropic.com/settings/keys' },
   openai: { title: 'ChatGPT (OpenAI)', format: 'openai', base: 'https://api.openai.com/v1', model: 'gpt-5', image: 'gpt-image-1', keyUrl: 'https://platform.openai.com/api-keys' },
   gemini: { title: 'Gemini (Google)', format: 'openai', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-pro', image: 'imagen-4.0-generate-001', keyUrl: 'https://aistudio.google.com/apikey' },
+  gigachat: { title: 'GigaChat (Сбер)', format: 'openai', base: 'https://gigachat.devices.sberbank.ru/api/v2', model: 'GigaChat-Pro', staticModels: ['GigaChat-2-Pro', 'GigaChat-2', 'GigaChat-Pro', 'GigaChat-Plus', 'GigaChat'], keyUrl: 'https://developers.sber.ru/portal/products/gigachat-api', note: 'Ключ — OAuth-токен GigaChat (Bearer). Картинки Jarvis на GigaChat не генерирует — только текст.' },
   xai: { title: 'Grok (xAI)', format: 'openai', base: 'https://api.x.ai/v1', model: 'grok-4', image: 'grok-2-image', keyUrl: 'https://console.x.ai' },
   deepseek: { title: 'DeepSeek', format: 'openai', base: 'https://api.deepseek.com/v1', model: 'deepseek-flash', keyUrl: 'https://platform.deepseek.com/api_keys' },
   mistral: { title: 'Mistral', format: 'openai', base: 'https://api.mistral.ai/v1', model: 'mistral-large-latest', keyUrl: 'https://console.mistral.ai/api-keys' },
@@ -48,6 +51,7 @@ function headers(id, key) {
     h['HTTP-Referer'] = 'https://deskpilot.local';
     h['X-Title'] = 'DeskPilot Jarvis';
   }
+  if (id === 'gigachat') h.RqUID = GIGACHAT_RQID;
   return h;
 }
 

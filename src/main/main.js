@@ -222,10 +222,17 @@ function syncModules() {
 }
 
 const START_CONCURRENCY = 6;
+// Модули, от которых зависит «живой» интерфейс сразу после входа: запись дня, буфер обмена,
+// привычки, автозагрузка, заряд. Они стартуют первыми (дёшево), чтобы окно/трей были готовы,
+// пока тяжёлые (модели, PowerShell, VPN, сеть, мониторинг) догружаются в фоне.
+const CORE_IDS = ['timeline', 'clipboard', 'habits', 'startup', 'battery', 'disk'];
 async function doSyncModules() {
   if (shutdown) return; // программа закрывается — ничего не запускаем
   const enabled = settings.get().modules;
-  // Выключенные модули останавливаем последовательно.
+  // Жёсткая гарантия: всё, что пользователь выключил в настройках (или что выключено по умолчанию),
+  // не должно работать — даже если модуль как-то оказался в started не из этого прохода (IPC, сбой),
+  // здесь его останавливают. Выключенные модули не только не стартуют — их код даже не require'ится
+  // (loadModule дёргается только для включённых), но это страховка от зависших процессов/движков.
   for (const id of [...started]) {
     if (enabled[id]) continue;
     try {
@@ -235,40 +242,47 @@ async function doSyncModules() {
     }
     started.delete(id);
   }
-  const queue = MODULE_IDS.filter((id) => enabled[id] && !started.has(id) && !starting.has(id));
-  if (!queue.length) { tray.refresh(); return; }
-  const runOne = async (id) => {
-    const mod = loadModule(id);
-    starting.add(id);
-    const t0 = Date.now();
-    try {
-      await mod.start(ctx);
-      started.add(id);
-      tray.refresh();
-      perf(`module ${id} started in ${Date.now() - t0} ms`);
-      // Модуль выключили, пока он запускался, — останавливаем, иначе он остался бы работать.
-      if (!settings.get().modules[id]) setImmediate(syncModules);
-    } catch (e) {
-      // Старт упал на середине (VPN уже поднял прокси, localai — процесс): убираем то, что модуль
-      // успел запустить, иначе оно переживёт выключение модуля.
-      await Promise.resolve().then(() => mod.stop()).catch(() => {});
-      started.delete(id);
-      console.error(`Модуль ${id}:`, e);
-      ctx.emit('app', 'error', `Модуль «${id}»: ${e.message}`);
-    } finally {
-      starting.delete(id);
-    }
+  const runQueue = async (queue) => {
+    if (!queue.length) return;
+    const runOne = async (id) => {
+      const mod = loadModule(id);
+      starting.add(id);
+      const t0 = Date.now();
+      try {
+        await mod.start(ctx);
+        started.add(id);
+        tray.refresh();
+        perf(`module ${id} started in ${Date.now() - t0} ms`);
+        // Модуль выключили, пока он запускался, — останавливаем, иначе он остался бы работать.
+        if (!settings.get().modules[id]) setImmediate(syncModules);
+      } catch (e) {
+        // Старт упал на середине (VPN уже поднял прокси, localai — процесс): убираем то, что модуль
+        // успел запустить, иначе оно переживёт выключение модуля.
+        await Promise.resolve().then(() => mod.stop()).catch(() => {});
+        started.delete(id);
+        console.error(`Модуль ${id}:`, e);
+        ctx.emit('app', 'error', `Модуль «${id}»: ${e.message}`);
+      } finally {
+        starting.delete(id);
+      }
+    };
+    // Независимые модули стартуют параллельно (с ограничением), чтобы медленный запуск одного
+    // (сеть, PowerShell, проверка обновлений) не задерживал остальные.
+    let next = 0;
+    const workers = Array.from({ length: Math.min(START_CONCURRENCY, queue.length) }, async () => {
+      while (next < queue.length && !shutdown) {
+        const id = queue[next++];
+        if (enabled[id] && !started.has(id) && !starting.has(id)) await runOne(id);
+      }
+    });
+    await Promise.all(workers);
   };
-  // Независимые модули стартуют параллельно (с ограничением), чтобы медленный запуск одного
-  // (сеть, PowerShell, проверка обновлений) не задерживал остальные.
-  let next = 0;
-  const workers = Array.from({ length: Math.min(START_CONCURRENCY, queue.length) }, async () => {
-    while (next < queue.length && !shutdown) {
-      const id = queue[next++];
-      if (enabled[id] && !started.has(id) && !starting.has(id)) await runOne(id);
-    }
-  });
-  await Promise.all(workers);
+  const coreQueue = CORE_IDS.filter((id) => enabled[id] && !started.has(id) && !starting.has(id));
+  const restQueue = MODULE_IDS.filter((id) => enabled[id] && !started.has(id) && !starting.has(id) && !coreQueue.includes(id));
+  // Тяжёлые модули ниже не блокируют появление окна/трея: сначала ядро, потом yield, потом фон.
+  await runQueue(coreQueue);
+  await new Promise((r) => setImmediate(r)); // даём панели/трею и flush настроек отработать до тяжёлых
+  await runQueue(restQueue);
   tray.refresh();
 }
 
@@ -280,6 +294,12 @@ function registerIpc() {
     dataDir: store.dataPath(),
     portable: !!process.env.PORTABLE_EXECUTABLE_FILE,
   }));
+  // Проверка/применение локального обновления из %LOCALAPPDATA%\DeskPilot\updates (кнопка в Настройках).
+  ipcMain.handle('app:checkUpdate', () => {
+    const r = require('./updater-local').applyNow(app);
+    if (r.status === 'swapped') { try { app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--updated') }); app.exit(0); } catch (e) { console.error('relaunch:', e.message); } }
+    return r;
+  });
   ipcMain.handle('app:openData', () => shell.openPath(store.dataPath()));
   ipcMain.handle('app:modernMenu', (_e, action) => modernMenu(['install', 'remove'].includes(action) ? action : 'status'));
   // Единая точка вызова методов модулей: mod(id, method, ...args).
@@ -307,6 +327,8 @@ async function init() {
 
   registerIpc();
   perf('store and settings ready');
+  // Локальное автообновление установленной копии: if packaged, fresh staged app.asar (per postbuild) подменяется при старте.
+  try { require('./updater-local').start(app); } catch (e) { console.error('updater-local:', e.message); }
   createWindow();
   perf('window created');
   tray.create(ctx, MODULES, started, () => { quitting = true; app.quit(); });
@@ -331,7 +353,7 @@ async function init() {
     if (now.shellMenu !== prev.shellMenu) applyShellMenu(now.shellMenu !== false);
     if (now.explorerHotkey !== prev.explorerHotkey) applyExplorerHotkey(now.explorerHotkey !== false);
     if (now.autostart !== prev.autostart) applyAutostart(now.autostart);
-    if (JSON.stringify(now.modules) !== JSON.stringify(prev.modules)) {
+    if (now.modules !== prev.modules) {
       syncModules().catch((e) => console.error('syncModules:', e));
     }
     for (const id of started) {
@@ -362,6 +384,9 @@ app.on('before-quit', (e) => {
   if (shutdown) return;
   shutdown = 'running';
   globalShortcut.unregisterAll();
+  // Сбрасываем отложенную запись настроек на диск до остановки модулей, чтобы переключатели,
+  // сделанные за последнюю секунду, не потерялись при выходе.
+  try { settings.flush(); } catch (e) { console.error('settings flush:', e.message); }
   const stops = [...started].map((id) => Promise.resolve().then(() => loadModule(id).stop()).catch((err) => console.error(`Модуль ${id} (stop):`, err)));
   const limit = new Promise((r) => setTimeout(r, 6000));
   Promise.race([Promise.allSettled(stops), limit]).then(() => {

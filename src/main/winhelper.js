@@ -136,6 +136,12 @@ module.exports = {
   keys: (keys) => call('keys', { keys }),
   windows: () => call('windows'),
   activate: (title) => call('activate', { title }),
+  // UI Automation: дерево элементов окна и действия по нему — без снимков экрана.
+  // o: { title, hwnd, depth, max } для дерева; для действий — { index } или селектор { title, name, role, id, nth }.
+  uiTree: (o = {}) => call('uitree', o, 20000),
+  uiClick: (o = {}) => call('uiclick', o, 15000),
+  uiSetText: (o = {}) => call('uisettext', o, 15000),
+  uiFocus: (o = {}) => call('uifocus', o, 10000),
   // Буфер обмена: картинка как PNG base64 ('' — картинки нет) и запись картинки из файла.
   clipImage: () => call('clipimage', {}, 15000),
   setClipImage: (file) => call('setclipimage', { path: file }, 15000),
