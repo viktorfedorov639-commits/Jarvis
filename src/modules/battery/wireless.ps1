@@ -41,9 +41,9 @@ foreach ($d in $nodes) {
   $name = $info[$addr].name
   if (-not $name) { $name = ([string]$d.FriendlyName) -replace '(?i) (Hands-Free AG|Hands-Free|A2DP|AVRCP)$', '' }
   $kind = 'other'
-  if ($d.Class -eq 'Mouse' -or $name -match 'mouse|mx |m[0-9]|g[0-9]{3}|razer|viper|deathadder') { $kind = 'mouse' }
-  elseif ($d.Class -eq 'Keyboard' -or $name -match 'keyboard|keys|kb') { $kind = 'keyboard' }
-  elseif ($d.Class -in @('AudioEndpoint', 'MEDIA', 'Headphones') -or $name -match 'buds|pods|head|ear|wh-|wf-|jbl|sony|bose|airpods|soundcore|qcy|realme|xiaomi|haylou|arctis|hyperx') { $kind = 'headphones' }
+  if ($d.Class -eq 'Mouse' -or $name -match 'mouse|mx |m[0-9]|g[0-9]{3}|razer|viper|deathadder|shark.*x11|x11') { $kind = 'mouse' }
+  elseif ($d.Class -eq 'Keyboard' -or $name -match 'keyboard|keys|kb|cyberlynx|rx ?[0-9]|2\.4g') { $kind = 'keyboard' }
+  elseif ($d.Class -in @('AudioEndpoint', 'MEDIA', 'Headphones') -or $name -match 'buds|pods|head|ear|wh-|wf-|jbl|sony|bose|airpods|soundcore|qcy|realme|xiaomi|haylou|arctis|hyperx|shark|attack|l80|neckband|dock') { $kind = 'headphones' }
   elseif ($info[$addr].hasAudio) { $kind = 'headphones' }
   elseif ($d.Class -eq 'Gamepad' -or $name -match 'controller|gamepad|dualsense|dualshock|xbox') { $kind = 'gamepad' }
   if (-not $bt.ContainsKey($addr) -or $bt[$addr].kind -eq 'other') {
@@ -114,7 +114,7 @@ if ($btleAddrs.Count -gt 0) {
         if ($bytes.Length -lt 1) { continue }
         $name = $info[$a].name; if (-not $name) { $name = [string]$dev.Name }
         $kind = 'other'
-        if ($name -match 'keyboard|keys|kb') { $kind = 'keyboard' }
+        if ($name -match 'keyboard|keys|kb|cyberlynx|rx ?[0-9]|2\.4g') { $kind = 'keyboard' }
         elseif ($name -match 'mouse') { $kind = 'mouse' }
         elseif ($name -match 'head|buds|ear|speaker') { $kind = 'headphones' }
         if ($kind -eq 'other') {
@@ -155,7 +155,12 @@ if ($btleAddrs.Count -gt 0) {
 # Compilation of C# via Add-Type is expensive (~1-4 s), so we skip it when
 # there is no supported HID device on the machine.
 $hid = @()
-$needHid = @(Get-PnpDevice -PresentOnly -Class HIDClass -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match 'VID_046D|VID_054C|VID_1D57' }).Count -gt 0
+$hidNames = @(Get-PnpDevice -PresentOnly -Class HIDClass -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.FriendlyName })
+# Компилируем C#-часть только когда это может дать результат: вендорские VID (Logitech/Sony/Attack Shark)
+# ИЛИ в HID-устройствах есть имя приёмника интересующего нас бренда (RX75, L80, X11, док) — иначе 1-4 с на каждый опрос впустую.
+$nameRe = 'shark|attack|cyberlynx|rx\d*|x11|dock|2\.4g|battery|wireless'
+$nameHit = @($hidNames | Where-Object { $_ -match $nameRe }).Count -gt 0
+$needHid = @(Get-PnpDevice -PresentOnly -Class HIDClass -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match 'VID_046D|VID_054C|VID_1D57' -or $_.FriendlyName -match $nameRe }).Count -gt 0
 if ($needHid) {
 try {
   Add-Type -TypeDefinition @'
@@ -228,6 +233,7 @@ public static class HidBattery {
   [DllImport("hid.dll")] static extern bool HidD_GetAttributes(IntPtr h, ref HIDD_ATTRIBUTES a);
   [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetProductString(IntPtr h, StringBuilder b, int len);
   [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetSerialNumberString(IntPtr h, StringBuilder b, int len);
+  [DllImport("hid.dll")] static extern bool HidD_GetInputReport(IntPtr h, byte[] buf, int len);
   [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(IntPtr h, out IntPtr data);
   [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr data);
   [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, ref HIDP_CAPS caps);
@@ -278,10 +284,10 @@ public static class HidBattery {
 
   static string KindOf(string name, int usage) {
     string n = (name ?? "").ToLowerInvariant();
-    if (usage == 2 || n.Contains("mouse")) return "mouse";
-    if (usage == 6 || n.Contains("keyboard")) return "keyboard";
+    if (usage == 2 || n.Contains("mouse") || n.Contains("x11") || n.Contains("attack")) return "mouse";
+    if (usage == 6 || n.Contains("keyboard") || n.Contains("keys") || n.Contains("cyberlynx") || n.Contains("rx")) return "keyboard";
     if (usage == 5 || n.Contains("controller") || n.Contains("gamepad") || n.Contains("dualsense") || n.Contains("xbox")) return "gamepad";
-    if (n.Contains("head") || n.Contains("buds") || n.Contains("ear") || n.Contains("arctis") || n.Contains("g533") || n.Contains("g535") || n.Contains("g733") || n.Contains("g935")) return "headphones";
+    if (n.Contains("head") || n.Contains("buds") || n.Contains("ear") || n.Contains("arctis") || n.Contains("g533") || n.Contains("g535") || n.Contains("g733") || n.Contains("g935") || n.Contains("shark") || n.Contains("l80") || n.Contains("neckband") || n.Contains("dock")) return "headphones";
     return "other";
   }
 
@@ -376,6 +382,30 @@ public static class HidBattery {
     return false;
   }
 
+  // Generic HID «Battery» usage page (0x85): многие 2.4G-приёмники (клавиатуры/наушники/мыши)
+  // отдают заряд как байт в Input report, как и Windows сам показывает заряд. Эвристика: берём первый
+  // байт 1..100, когда топ-level usage page 0x85 или имя устройства прошло по брендам донглов.
+  static bool GenericBattery(IntPtr h, int inputLen, string name, out int level, out int status) {
+    level = -1; status = 0;
+    if (inputLen <= 0) return false;
+    string nl = (name ?? "").ToLowerInvariant();
+    bool nameHit = nl.IndexOf("shark", StringComparison.Ordinal) >= 0 || nl.IndexOf("attack", StringComparison.Ordinal) >= 0
+      || nl.IndexOf("cyberlynx", StringComparison.Ordinal) >= 0 || nl.IndexOf("rx", StringComparison.Ordinal) >= 0
+      || nl.IndexOf("x11", StringComparison.Ordinal) >= 0 || nl.IndexOf("dock", StringComparison.Ordinal) >= 0
+      || nl.IndexOf("2.4g", StringComparison.Ordinal) >= 0 || nl.IndexOf("battery", StringComparison.Ordinal) >= 0
+      || nl.IndexOf("wireless", StringComparison.Ordinal) >= 0;
+    bool reportHit = false;
+    try {
+      byte[] buf = new byte[Math.Max(inputLen, 64)];
+      if (HidD_GetInputReport(h, buf, buf.Length)) {
+        for (int i = 0; i < buf.Length; i++) { int v = buf[i]; if (v >= 1 && v <= 100) { level = v; reportHit = true; break; } }
+      }
+    } catch { reportHit = false; }
+    if (reportHit) return true;
+    level = -1;
+    return false;
+  }
+
   // DualSense: input report 0x31 (Bluetooth) / 0x01 (USB), battery in byte 53.
   static bool Sony(IntPtr h, int inputLen, out int level, out int status) {
     level = -1; status = -1;
@@ -444,6 +474,16 @@ public static class HidBattery {
               ok = AttackShark(h, caps.InputReportByteLength, out level, out status);
               source = "Attack Shark HID";
             }
+            if (!ok) {
+              string nl = (name ?? "").ToLowerInvariant();
+              bool nameHit = nl.IndexOf("shark", StringComparison.Ordinal) >= 0 || nl.IndexOf("attack", StringComparison.Ordinal) >= 0
+                || nl.IndexOf("cyberlynx", StringComparison.Ordinal) >= 0 || nl.IndexOf("rx", StringComparison.Ordinal) >= 0
+                || nl.IndexOf("x11", StringComparison.Ordinal) >= 0 || nl.IndexOf("dock", StringComparison.Ordinal) >= 0
+                || nl.IndexOf("2.4g", StringComparison.Ordinal) >= 0 || nl.IndexOf("battery", StringComparison.Ordinal) >= 0
+                || nl.IndexOf("wireless", StringComparison.Ordinal) >= 0;
+              if (caps.UsagePage == 0x85 || nameHit) ok = GenericBattery(h, caps.InputReportByteLength, name, out level, out status);
+              if (ok && source.Length == 0) { source = "HID battery"; }
+            }
             if (!ok || level < 0) continue;
             HidDeviceInfo d = new HidDeviceInfo();
             d.key = "hid:" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + ":" + (name.Length > 0 ? name : path.GetHashCode().ToString("X8"));
@@ -473,8 +513,10 @@ public static class HidBattery {
             d.connected = true;
             d.source = source;
             d.detail = source;
+            if (source == "HID battery") { d.full = false; d.charging = false; }
             list.Add(d);
-          } finally { CloseHandle(h); }
+          } catch (Exception) { /* один приёмник упал — пропускаем устройство, остальные HID опрашиваем */ }
+            finally { CloseHandle(h); }
         } finally { Marshal.FreeHGlobal(buf); }
       }
     } finally { SetupDiDestroyDeviceInfoList(set); }

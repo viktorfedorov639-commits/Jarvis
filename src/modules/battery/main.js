@@ -1,7 +1,8 @@
 // Заряд мыши, клавиатуры, наушников и геймпада: Bluetooth Windows + вендорские HID-протоколы,
 // окно в правом нижнем углу, напоминание о зарядке (уведомление Windows + голос Jarvis).
-const { BrowserWindow, Notification, screen } = require('electron');
+const { app, BrowserWindow, Notification, screen } = require('electron');
 const { execFile } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 const logic = require('./logic');
 
@@ -20,7 +21,15 @@ let polling = false;
 
 const cfg = () => ctx.settings.get().battery;
 const patch = (p) => ctx.settings.update({ battery: p });
-const script = () => path.join(__dirname, 'wireless.ps1').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+// wireless.ps1 живёт в modules/battery, исполняется из распакованной копии (asar.unpacked) при собранном приложении.
+const script = () => {
+  const cands = [
+    path.join(__dirname, '..', '..', 'modules', 'battery', 'wireless.ps1'),
+    path.join(process.resourcesPath, 'app.asar.unpacked', 'src', 'modules', 'battery', 'wireless.ps1'),
+    path.join(app.getAppPath ? app.getAppPath() : '', 'src', 'modules', 'battery', 'wireless.ps1'),
+  ].map((p) => p.replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep));
+  return cands.find((p) => fs.existsSync(p)) || cands[0];
+};
 const pollMs = () => Math.max(MIN_SEC, Math.min(MAX_SEC, Number(cfg().refreshSec) || 120)) * 1000;
 
 function readDevices() {
