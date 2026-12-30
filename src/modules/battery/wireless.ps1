@@ -521,10 +521,11 @@ public static class HidBattery {
             HidDeviceInfo d = new HidDeviceInfo();
             d.key = "hid:" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + ":" + (name.Length > 0 ? name : path.GetHashCode().ToString("X8"));
             d.name = name.Length > 0 ? name : "Wireless device";
+            int ph = Math.Abs(path != null ? path.GetHashCode() : name.GetHashCode());
+            string phs = ph.ToString("X4");
             if (source == "Attack Shark HID") {
-              // Vendor collection reports a generic product string.
-              d.key = "hid:1D57:" + attr.ProductID.ToString("X4");
-              d.name = "Attack Shark X11";
+              d.key = "hid:1D57:" + attr.ProductID.ToString("X4") + ":" + phs;
+              d.name = "Attack Shark X11 (" + phs + ")";
             }
             d.kind = KindOf(name, caps.Usage);
             if (source == "Attack Shark HID") d.kind = "mouse";

@@ -78,7 +78,7 @@ function remember(devices, now = Date.now()) {
   const out = {};
   for (const d of devices || []) {
     if (d.source === 'manual' || d.level == null || d.asleep) continue;
-    out[d.key] = { name: d.name, kind: d.kind, level: d.level, charging: !!d.charging, full: !!d.full, source: d.source, detail: d.detail || '', at: now };
+    out[d.key] = { name: d.name, kind: d.kind, level: d.level, charging: false, full: false, source: d.source, detail: d.detail || '', at: now };
   }
   return out;
 }
