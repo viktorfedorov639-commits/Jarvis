@@ -166,6 +166,7 @@ try {
   Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -234,6 +235,8 @@ public static class HidBattery {
   [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetProductString(IntPtr h, StringBuilder b, int len);
   [DllImport("hid.dll", CharSet = CharSet.Unicode)] static extern bool HidD_GetSerialNumberString(IntPtr h, StringBuilder b, int len);
   [DllImport("hid.dll")] static extern bool HidD_GetInputReport(IntPtr h, byte[] buf, int len);
+  [DllImport("hid.dll")] static extern int HidP_GetValueCaps(ushort reportType, IntPtr caps, ref ushort len, IntPtr preparsed);
+  [DllImport("hid.dll")] static extern int HidP_GetUsageValue(ushort reportType, ushort usagePage, ushort linkCollection, ushort usage, out uint value, IntPtr preparsed, byte[] report, int reportLength);
   [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(IntPtr h, out IntPtr data);
   [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr data);
   [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, ref HIDP_CAPS caps);
@@ -270,6 +273,9 @@ public static class HidBattery {
     int written = 0;
     return WriteFile(h, data, data.Length, out written, IntPtr.Zero);
   }
+
+  static bool EnvYes(string v){ return string.Equals(Environment.GetEnvironmentVariable(v),"1",StringComparison.OrdinalIgnoreCase); }
+  static void LogHid(string m){ if(!EnvYes("DP_BATTERY_LOG")) return; try{ string p=Path.Combine(Path.GetTempPath(),"dp_battery_hid.log"); File.AppendAllText(p, DateTime.Now.ToString("o")+" "+m+"\n"); }catch{} }
 
   static string Product(IntPtr h) {
     StringBuilder sb = new StringBuilder(256);
@@ -383,27 +389,50 @@ public static class HidBattery {
   }
 
   // Generic HID «Battery» usage page (0x85): многие 2.4G-приёмники (клавиатуры/наушники/мыши)
-  // отдают заряд как байт в Input report, как и Windows сам показывает заряд. Эвристика: берём первый
-  // байт 1..100, когда топ-level usage page 0x85 или имя устройства прошло по брендам донглов.
-  static bool GenericBattery(IntPtr h, int inputLen, string name, out int level, out int status) {
+  // отдают заряд через value caps (UsagePage 0x85, значения 0..100), как Windows сам показывает заряд.
+  // Сырой байт-скан — только под диагностикой DP_BATTERY_GENERIC_ALL (иначе 1..100-байт в отчёте
+  // любого HID даёт мусор вроде «level 1» для приёмника без батареи). nameHit по вендор-именам донглов.
+  static bool TokenHit(string s) {
+    string n = (s ?? "").ToLowerInvariant();
+    return n.IndexOf("shark", StringComparison.Ordinal) >= 0 || n.IndexOf("attack", StringComparison.Ordinal) >= 0
+      || n.IndexOf("cyberlynx", StringComparison.Ordinal) >= 0 || n.IndexOf("rx", StringComparison.Ordinal) >= 0
+      || n.IndexOf("x11", StringComparison.Ordinal) >= 0 || n.IndexOf("dock", StringComparison.Ordinal) >= 0
+      || n.IndexOf("2.4g", StringComparison.Ordinal) >= 0 || n.IndexOf("battery", StringComparison.Ordinal) >= 0
+      || n.IndexOf("wireless", StringComparison.Ordinal) >= 0 || n.IndexOf("head", StringComparison.Ordinal) >= 0
+      || n.IndexOf("l80", StringComparison.Ordinal) >= 0;
+  }
+  static bool GenericBattery(IntPtr h, int inputLen, IntPtr prep, string name, out int level, out int status) {
     level = -1; status = 0;
-    if (inputLen <= 0) return false;
-    string nl = (name ?? "").ToLowerInvariant();
-    bool nameHit = nl.IndexOf("shark", StringComparison.Ordinal) >= 0 || nl.IndexOf("attack", StringComparison.Ordinal) >= 0
-      || nl.IndexOf("cyberlynx", StringComparison.Ordinal) >= 0 || nl.IndexOf("rx", StringComparison.Ordinal) >= 0
-      || nl.IndexOf("x11", StringComparison.Ordinal) >= 0 || nl.IndexOf("dock", StringComparison.Ordinal) >= 0
-      || nl.IndexOf("2.4g", StringComparison.Ordinal) >= 0 || nl.IndexOf("battery", StringComparison.Ordinal) >= 0
-      || nl.IndexOf("wireless", StringComparison.Ordinal) >= 0;
-    bool reportHit = false;
+    if (inputLen <= 0 || prep == IntPtr.Zero) return false;
+    bool forced = EnvYes("DP_BATTERY_GENERIC_ALL");
+    byte[] rep = null;
     try {
-      byte[] buf = new byte[Math.Max(inputLen, 64)];
-      if (HidD_GetInputReport(h, buf, buf.Length)) {
-        for (int i = 0; i < buf.Length; i++) { int v = buf[i]; if (v >= 1 && v <= 100) { level = v; reportHit = true; break; } }
-      }
-    } catch { reportHit = false; }
-    if (reportHit) return true;
-    level = -1;
-    return false;
+      rep = new byte[Math.Max(inputLen, 64)];
+      if (!HidD_GetInputReport(h, rep, rep.Length)) rep = null;
+    } catch { rep = null; }
+    bool hit = false;
+    ushort vlen = 0;
+    if (rep != null && HidP_GetValueCaps(0, IntPtr.Zero, ref vlen, prep) == 0 && vlen > 0) {
+      int stride = 128;
+      IntPtr vp = Marshal.AllocHGlobal(vlen * stride);
+      try {
+        if (HidP_GetValueCaps(0, vp, ref vlen, prep) == 0) {
+          for (int i = 0; i < vlen && !hit; i++) {
+            int off = i * stride;
+            ushort up = (ushort)Marshal.ReadInt16(vp, off);
+            if (up != 0x85 && up != 0x84) continue;
+            for (uint u = 0x2A; u >= 0x01 && !hit; u = (u == 0x2A) ? 100 : u - 1) {
+              uint v = 0;
+              if (HidP_GetUsageValue(0, up, 0, (ushort)u, out v, prep, rep, rep.Length) == 0 && v <= 100 && v >= 0) { level = (int)v; status = 0; hit = true; }
+            }
+          }
+        }
+      } finally { Marshal.FreeHGlobal(vp); }
+    }
+    if (!hit && forced && rep != null) {
+      for (int i = 0; i < rep.Length && !hit; i++) { int v = rep[i]; if (v >= 1 && v <= 100) { level = v; hit = true; } }
+    }
+    return hit;
   }
 
   // DualSense: input report 0x31 (Bluetooth) / 0x01 (USB), battery in byte 53.
@@ -429,6 +458,7 @@ public static class HidBattery {
     HidD_GetHidGuid(out guid);
     IntPtr set = SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (set == INVALID) return list.ToArray();
+    IntPtr prep = IntPtr.Zero;
     try {
       SP_DEVICE_INTERFACE_DATA did = new SP_DEVICE_INTERFACE_DATA();
       did.cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA));
@@ -451,15 +481,14 @@ public static class HidBattery {
             HIDD_ATTRIBUTES attr = new HIDD_ATTRIBUTES();
             attr.Size = Marshal.SizeOf(typeof(HIDD_ATTRIBUTES));
             if (!HidD_GetAttributes(h, ref attr)) continue;
-            IntPtr prep;
             if (!HidD_GetPreparsedData(h, out prep)) continue;
             HIDP_CAPS caps = new HIDP_CAPS();
             caps.Reserved = new ushort[17];
             HidP_GetCaps(prep, ref caps);
-            HidD_FreePreparsedData(prep);
             if (caps.InputReportByteLength == 0) continue;
 
             string name = Product(h);
+            LogHid("dev vid=" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + " name='" + name + "' usage=" + caps.UsagePage.ToString("X4") + " inlen=" + caps.InputReportByteLength + " outlen=" + caps.OutputReportByteLength);
             int level = -1, status = -1;
             bool ok = false;
             string source = "";
@@ -481,7 +510,11 @@ public static class HidBattery {
                 || nl.IndexOf("x11", StringComparison.Ordinal) >= 0 || nl.IndexOf("dock", StringComparison.Ordinal) >= 0
                 || nl.IndexOf("2.4g", StringComparison.Ordinal) >= 0 || nl.IndexOf("battery", StringComparison.Ordinal) >= 0
                 || nl.IndexOf("wireless", StringComparison.Ordinal) >= 0;
-              if (caps.UsagePage == 0x85 || nameHit) ok = GenericBattery(h, caps.InputReportByteLength, name, out level, out status);
+              if (caps.UsagePage == 0x85 || nameHit || EnvYes("DP_BATTERY_GENERIC_ALL")) {
+                LogHid("generic-try vid=" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + " name='" + name + "' usage=" + caps.UsagePage.ToString("X4") + " inlen=" + caps.InputReportByteLength);
+                ok = GenericBattery(h, caps.InputReportByteLength, prep, name, out level, out status);
+                if (ok) LogHid("generic-ok vid=" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + " level=" + level);
+              }
               if (ok && source.Length == 0) { source = "HID battery"; }
             }
             if (!ok || level < 0) continue;
@@ -516,7 +549,7 @@ public static class HidBattery {
             if (source == "HID battery") { d.full = false; d.charging = false; }
             list.Add(d);
           } catch (Exception) { /* один приёмник упал — пропускаем устройство, остальные HID опрашиваем */ }
-            finally { CloseHandle(h); }
+            finally { if (prep != IntPtr.Zero) { HidD_FreePreparsedData(prep); prep = IntPtr.Zero; } CloseHandle(h); }
         } finally { Marshal.FreeHGlobal(buf); }
       }
     } finally { SetupDiDestroyDeviceInfoList(set); }
