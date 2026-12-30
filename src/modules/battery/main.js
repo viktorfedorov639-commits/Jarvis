@@ -83,21 +83,36 @@ async function poll() {
     const c = cfg();
     const list = devices();
     // Запоминаем последние реальные значения: спящее устройство не должно исчезать из списка.
+    // Призрачные записи старого формата ключа и HID-устройства, которых нет на шине дольше
+    // ABSENT_KEEP_MS, удаляем — иначе один приёмник рисуется двумя строками с разными ключами.
+    const btKeys = new Set(bt.map((d) => logic.deviceKey(d)).filter(Boolean));
     const known = { ...(c.lastKnown || {}) };
     for (const [key, value] of Object.entries(logic.remember(bt, lastPoll))) known[key] = value;
     for (const [key, value] of Object.entries(known)) {
-      if (!value || lastPoll - Number(value.at || 0) > logic.LAST_KEEP_MS) delete known[key];
+      if (!value) { delete known[key]; continue; }
+      const age = lastPoll - Number(value.at || 0);
+      if (age > logic.LAST_KEEP_MS || logic.isLegacyKey(key)) { delete known[key]; continue; }
+      if (logic.isHidSource(value.source, key) && !btKeys.has(key) && age > logic.ABSENT_KEEP_MS) delete known[key];
     }
     const warned = { ...(c.warned || {}) };
+    const mute = { ...(c.mute || {}) };
+    const thresholds = { ...(c.thresholds || {}) };
+    let legacyKeys = false;
+    for (const map of [warned, mute, thresholds]) {
+      for (const key of Object.keys(map)) {
+        if (logic.isLegacyKey(key)) { delete map[key]; legacyKeys = true; }
+      }
+    }
     let changed = false;
     for (const d of list) {
-      const thr = (c.thresholds || {})[d.key] ?? c.threshold;
-      const r = logic.checkAlert({ notify: (c.mute || {})[d.key] !== true, warned: warned[d.key], charging: d.charging, full: d.full, asleep: d.asleep, connected: d.connected }, d.level, thr);
+      const thr = thresholds[d.key] ?? c.threshold;
+      const r = logic.checkAlert({ notify: mute[d.key] !== true, warned: warned[d.key], charging: d.charging, full: d.full, asleep: d.asleep, connected: d.connected }, d.level, thr);
       if (r.alert) alertLow(d, d.level);
       if (!!warned[d.key] !== r.warned) { warned[d.key] = r.warned; changed = true; }
     }
-    const next = { warned, lastKnown: known };
-    if (changed || JSON.stringify(known) !== JSON.stringify(c.lastKnown || {})) patch(next);
+    const lastChanged = JSON.stringify(known) !== JSON.stringify(c.lastKnown || {});
+    // replace(), а не patch(): глубокое слияние не умеет удалять ключи из lastKnown/mute/warned.
+    if (changed || legacyKeys || lastChanged) ctx.settings.replace({ battery: { ...c, lastKnown: known, warned, mute, thresholds } });
     emit();
   } finally {
     polling = false;
@@ -190,9 +205,10 @@ const api = {
   },
   // Забыть последнее значение (например, устройство больше не используется).
   forget(key) {
-    const known = { ...(cfg().lastKnown || {}) };
+    const c = cfg();
+    const known = { ...(c.lastKnown || {}) };
     delete known[key];
-    patch({ lastKnown: known });
+    ctx.settings.replace({ battery: { ...c, lastKnown: known } });
     return overview();
   },
   // Для Jarvis: «какой заряд у мыши?» и показать окно.
@@ -200,7 +216,11 @@ const api = {
     const list = show ? await showOverlay() : (await poll(), devices());
     if (!list.length) return 'Устройств с известным зарядом нет. Bluetooth-устройства появятся, когда подключатся; для USB-приёмника без поддержки можно добавить оценку по времени в разделе «Заряд».';
     return list.map((d) => {
-      const extra = d.charging ? ' (заряжается)' : d.full ? ' (заряжено)' : d.asleep ? ' (спит, последнее значение)' : d.source === 'manual' ? ' (примерно)' : '';
+      const extra = d.charging ? ' (заряжается)' : d.full ? ' (заряжено)' : d.source === 'manual' ? ' (примерно)'
+        : d.level == null
+          ? (d.lastLevel != null ? `${d.connected === false ? ' (не в сети' : ' (спит'}, последнее значение ${d.lastLevel}%)`
+            : d.asleep ? ' (спит, заряд неизвестен)' : d.connected === false ? ' (не в сети)' : '')
+          : d.asleep || d.connected === false ? ` (${d.asleep ? 'спит' : 'не в сети'}, последнее значение ${d.level}%)` : '';
       return `${d.name}: ${d.level == null ? 'неизвестно' : d.level + '%'}${extra}`;
     }).join('; ');
   },
@@ -211,6 +231,22 @@ module.exports = {
   api,
   async start(c) {
     ctx = c;
+    // Чистим настройки сразу при запуске, не дожидаясь первого опроса: старые ключи
+    // прошлых версий не должны рисоваться отдельными строками даже первые полминуты.
+    const cur = cfg();
+    const known = { ...(cur.lastKnown || {}) };
+    const warned = { ...(cur.warned || {}) };
+    const mute = { ...(cur.mute || {}) };
+    const thresholds = { ...(cur.thresholds || {}) };
+    const now = Date.now();
+    let dirty = false;
+    for (const [key, value] of Object.entries(known)) {
+      if (!value || now - Number(value.at || 0) > logic.LAST_KEEP_MS || logic.isLegacyKey(key)) { delete known[key]; dirty = true; }
+    }
+    for (const map of [warned, mute, thresholds]) {
+      for (const key of Object.keys(map)) if (logic.isLegacyKey(key)) { delete map[key]; dirty = true; }
+    }
+    if (dirty) ctx.settings.replace({ battery: { ...cur, lastKnown: known, warned, mute, thresholds } });
     schedule();
     setTimeout(() => poll().catch(() => {}), 15000).unref();
   },

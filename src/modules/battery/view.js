@@ -22,10 +22,12 @@ async function act(m, ...a) {
 function status(d) {
   const src = SOURCE[d.source] || d.source || 'Bluetooth';
   if (d.source === 'manual') return `Оценка по времени · заряжено ${d.chargedAt ? time(d.chargedAt) : '—'}, хватает на ${d.lifeDays} дн.`;
-  if (d.asleep) return `Спит или выключено · последнее значение ${d.lastSeen ? time(d.lastSeen) : '—'} · ${src}`;
+  const last = d.lastLevel != null ? `последнее значение ${d.lastLevel}%${d.lastSeen ? ' · ' + time(d.lastSeen) : ''}` : '';
+  if (d.asleep) return `Спит или выключено${last ? ' · ' + last : ''} · ${src}`;
+  if (d.connected === false) return `Не в сети${last ? ' · ' + last : ''} · ${src}`;
+  if (d.level == null) return `Заряд неизвестен${last ? ' · ' + last : ''} · ${src}`;
   if (d.full) return `Заряжено полностью · ${src}`;
   if (d.charging) return `Заряжается · ${src}`;
-  if (d.connected === false) return `Не подключено · последнее значение · ${src}`;
   return `Подключено · ${src}`;
 }
 
@@ -42,7 +44,8 @@ function deviceRow(d) {
     h('div.grow',
       h('div.row', { style: { gap: '8px' } },
         h('div', { style: { fontWeight: 600 } }, d.name),
-        d.charging ? h('span.chip', '⚡ заряжается') : d.full ? h('span.chip', 'заряжено') : d.asleep ? h('span.chip', 'спит') : null),
+        d.charging ? h('span.chip', '⚡ заряжается') : d.full ? h('span.chip', 'заряжено')
+          : d.asleep ? h('span.chip', 'спит') : d.connected === false ? h('span.chip', 'не в сети') : null),
       h('div.sub', status(d)),
       h('div.bar', { style: { marginTop: '6px' } }, h('i', { style: { width: (d.level ?? 0) + '%', background: c } }))),
     h('div', { style: { fontSize: '18px', fontWeight: 700, minWidth: '56px', textAlign: 'right', color: c } },

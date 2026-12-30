@@ -233,9 +233,8 @@ function get() {
   return current || load();
 }
 
-function update(patch) {
-  const prev = get();
-  current = merge(prev, patch);
+function commit(next, prev) {
+  current = next;
   // Сбой записи не должен оставлять программу в половинчатом состоянии: настройки применяются
   // в памяти, слушатели уведомляются, запись повторится при следующем изменении.
   try { store.writeJSON(file(), current); } catch (e) { console.error('Настройки не записаны:', e.message); }
@@ -245,8 +244,21 @@ function update(patch) {
   return current;
 }
 
+function update(patch) {
+  const prev = get();
+  return commit(merge(prev, patch), prev);
+}
+
+// Заменить указанные разделы целиком, без глубокого слияния. Нужно для карт вроде
+// battery.lastKnown, где удалённый ключ при обычном update() оставался бы в памяти и на диске.
+function replace(patch) {
+  const prev = get();
+  const p = patch && typeof patch === 'object' ? patch : {};
+  return commit({ ...prev, ...p }, prev);
+}
+
 function onChange(fn) {
   listeners.add(fn);
 }
 
-module.exports = { DEFAULTS, load, get, update, onChange, merge, flush };
+module.exports = { DEFAULTS, load, get, update, replace, onChange, merge, flush };

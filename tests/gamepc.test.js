@@ -152,6 +152,7 @@ test('заряд: спящее устройство, зарядка и посл�
   assert.deepStrictEqual(list.map((d) => d.key), ['bt:1', 'bt:2', 'bt:3']);
   const mouse = list.find((d) => d.key === 'bt:3');
   assert.deepStrictEqual([mouse.asleep, mouse.connected, mouse.level], [true, false, 30]);
+  assert.deepStrictEqual([mouse.lastLevel, mouse.lastSeen, mouse.stale], [30, now - 3600000, true]);
   assert.strictEqual(list[0].charging, true);
   // Устройство пропало (спит) — не напоминать, даже если заряд низкий.
   assert.strictEqual(battery.checkAlert({ notify: true, warned: false, asleep: true }, 10, 20).alert, false);
@@ -162,6 +163,30 @@ test('заряд: спящее устройство, зарядка и посл�
   const known = battery.remember([...list, { key: 'm:1', name: 'Ручная', level: 50, source: 'manual' }], now);
   assert.deepStrictEqual(Object.keys(known).sort(), ['bt:1', 'bt:2']);
   assert.strictEqual(known['bt:1'].at, now);
+});
+
+test('заряд: спящий HID не показывает старый процент как живой, старые ключи X11 отброшены', () => {
+  const battery = require('../src/modules/battery/logic');
+  const now = 10 * 3600000;
+  const key = 'hid:1D57:FA60:d:EA48B697';
+  const list = battery.merge(
+    [{ key, name: 'Attack Shark X11 (EA48)', kind: 'mouse', level: null, asleep: true, source: 'Attack Shark HID', connected: true }],
+    [], now, {
+      [key]: { name: 'Attack Shark X11 (EA48)', kind: 'mouse', level: 100, source: 'Attack Shark HID', at: now - 7200000 },
+      'hid:1D57:FA60': { name: 'Attack Shark X11', kind: 'mouse', level: 100, source: 'Attack Shark HID', at: now - 60000 },
+      'hid:1D57:FA55': { name: 'Attack Shark X11', kind: 'mouse', level: 0, source: 'Attack Shark HID', at: now - 60000 },
+      'hid:1D57:FA60:50C5352F': { name: 'Attack Shark X11 (50C5352F)', kind: 'mouse', level: 100, source: 'Attack Shark HID', at: now - 60000 },
+    });
+  assert.deepStrictEqual(list.map((d) => d.key), [key]);
+  assert.deepStrictEqual([list[0].level, list[0].lastLevel, list[0].asleep, list[0].connected], [null, 100, true, true]);
+  // Выдернутый приёмник: показываем «не в сети» без живого процента, но только 15 минут.
+  const recent = battery.merge([], [], now, { [key]: { name: 'X', kind: 'mouse', level: 100, source: 'Attack Shark HID', at: now - 60000 } });
+  assert.deepStrictEqual([recent[0].level, recent[0].lastLevel, recent[0].connected], [null, 100, false]);
+  const gone = battery.merge([], [], now, { [key]: { name: 'X', kind: 'mouse', level: 100, source: 'Attack Shark HID', at: now - battery.ABSENT_KEEP_MS - 1 } });
+  assert.strictEqual(gone.length, 0);
+  // Свежая телеметрия — живой процент.
+  const live = battery.merge([{ key, name: 'X', kind: 'mouse', level: 37, source: 'Attack Shark HID', asleep: false }], [], now, {});
+  assert.strictEqual(live[0].level, 37);
 });
 
 test('сессии: хранение на диске — обрезка по keepSessions и без массива ядер', () => {

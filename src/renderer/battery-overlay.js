@@ -22,7 +22,10 @@ window.api.on('battery:overlay', (list) => {
     mid.className = 'mid';
     const n = document.createElement('div');
     n.className = 'n';
-    const note = d.charging ? ' · заряжается' : d.full ? ' · заряжено' : d.asleep ? ' · спит, последнее значение' : d.source === 'manual' ? ' · примерно' : '';
+    const note = d.charging ? ' · заряжается' : d.full ? ' · заряжено'
+      : d.asleep ? ' · спит' + (d.lastLevel != null ? `, было ${d.lastLevel}%` : ', заряд неизвестен')
+        : d.connected === false ? ' · не в сети' + (d.lastLevel != null ? `, было ${d.lastLevel}%` : '')
+          : d.source === 'manual' ? ' · примерно' : '';
     n.textContent = d.name + note;
     const bar = document.createElement('div');
     bar.className = 'bar';

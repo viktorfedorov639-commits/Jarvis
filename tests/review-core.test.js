@@ -207,6 +207,18 @@ test('settings.update: слушатель, бросающий исключени
   assert.strictEqual(settings.get().theme, 'light');
 }));
 
+test('settings.replace: заменяет раздел целиком и удаляет устаревшие ключи из файла', quiet(async () => {
+  const { dir, settings } = freshSettings();
+  settings.load();
+  settings.update({ battery: { lastKnown: { old: { level: 100, at: 1 }, gone: { level: 0, at: 2 } } } });
+  const cur = settings.get().battery;
+  settings.replace({ battery: { ...cur, lastKnown: { fresh: { level: 42, at: 3 } } } });
+  assert.deepStrictEqual(Object.keys(settings.get().battery.lastKnown), ['fresh']);
+  assert.strictEqual(settings.get().battery.threshold, cur.threshold);
+  const disk = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+  assert.deepStrictEqual(Object.keys(disk.battery.lastKnown), ['fresh']);
+}));
+
 test('settings.merge: неизвестные ключи сохраняются, null/строка вместо объекта не роняют', () => {
   const { settings } = freshSettings();
   let m;

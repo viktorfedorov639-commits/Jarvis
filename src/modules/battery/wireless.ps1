@@ -175,7 +175,7 @@ public class HidDeviceInfo {
   public string key { get; set; }
   public string name { get; set; }
   public string kind { get; set; }
-  public int level { get; set; }
+  public int? level { get; set; }
   public bool charging { get; set; }
   public bool full { get; set; }
   public bool asleep { get; set; }
@@ -192,7 +192,17 @@ public static class HidBattery {
   const uint FILE_SHARE_READ = 1;
   const uint FILE_SHARE_WRITE = 2;
   const uint OPEN_EXISTING = 3;
+  const uint FILE_FLAG_OVERLAPPED = 0x40000000;
   static readonly IntPtr INVALID = new IntPtr(-1);
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct OVERLAPPED {
+    public IntPtr Internal;
+    public IntPtr InternalHigh;
+    public uint Offset;
+    public uint OffsetHigh;
+    public IntPtr hEvent;
+  }
 
   [StructLayout(LayoutKind.Sequential)]
   struct SP_DEVICE_INTERFACE_DATA {
@@ -252,26 +262,57 @@ public static class HidBattery {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint create, int flags, IntPtr template);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(IntPtr h, byte[] buf, int len, out int read, IntPtr overlapped);
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteFile(IntPtr h, byte[] buf, int len, out int written, IntPtr overlapped);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateEvent(IntPtr attrs, bool manualReset, bool initialState, IntPtr name);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetOverlappedResult(IntPtr h, ref OVERLAPPED ov, out int transferred, bool wait);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CancelIoEx(IntPtr h, ref OVERLAPPED ov);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(IntPtr h, byte[] buf, int len, out int read, ref OVERLAPPED ov);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteFile(IntPtr h, byte[] buf, int len, out int written, ref OVERLAPPED ov);
 
+  // Overlapped I/O with a clean timeout: the old thread-based ReadTimeout left one blocked
+  // ReadFile thread per timeout, so the periodic dongle telemetry was swallowed by stale
+  // threads and the device looked silent. Now every read is cancelled before the buffer dies.
   static byte[] ReadTimeout(IntPtr h, int len, int ms) {
     if (len <= 0) len = 64;
     byte[] buf = new byte[len];
-    int got = 0;
-    bool ok = false;
-    Thread t = new Thread(delegate() { ok = ReadFile(h, buf, len, out got, IntPtr.Zero); });
-    t.IsBackground = true;
-    t.Start();
-    if (!t.Join(ms) || !ok || got <= 0) return null;
-    byte[] res = new byte[got];
-    Array.Copy(buf, res, got);
-    return res;
+    IntPtr ev = CreateEvent(IntPtr.Zero, true, false, IntPtr.Zero);
+    if (ev == IntPtr.Zero) return null;
+    try {
+      OVERLAPPED ov = new OVERLAPPED();
+      ov.hEvent = ev;
+      int got = 0;
+      bool ok = ReadFile(h, buf, len, out got, ref ov);
+      if (!ok) {
+        if (Marshal.GetLastWin32Error() != 997) return null; // ERROR_IO_PENDING
+        if (WaitForSingleObject(ev, (uint)Math.Max(0, ms)) != 0) {
+          CancelIoEx(h, ref ov);
+          WaitForSingleObject(ev, 1000); // wait until the cancelled read stops touching buf/ov
+          return null;
+        }
+        if (!GetOverlappedResult(h, ref ov, out got, false)) return null;
+      }
+      if (got <= 0) return null;
+      byte[] res = new byte[got];
+      Array.Copy(buf, res, got);
+      return res;
+    } finally { CloseHandle(ev); }
   }
 
   static bool Write(IntPtr h, byte[] data) {
-    int written = 0;
-    return WriteFile(h, data, data.Length, out written, IntPtr.Zero);
+    IntPtr ev = CreateEvent(IntPtr.Zero, true, false, IntPtr.Zero);
+    if (ev == IntPtr.Zero) return false;
+    try {
+      OVERLAPPED ov = new OVERLAPPED();
+      ov.hEvent = ev;
+      int written = 0;
+      bool ok = WriteFile(h, data, data.Length, out written, ref ov);
+      if (!ok) {
+        if (Marshal.GetLastWin32Error() != 997) return false;
+        if (WaitForSingleObject(ev, 500) != 0) { CancelIoEx(h, ref ov); WaitForSingleObject(ev, 500); return false; }
+        if (!GetOverlappedResult(h, ref ov, out written, false)) return false;
+      }
+      return written == data.Length;
+    } finally { CloseHandle(ev); }
   }
 
   static bool EnvYes(string v){ return string.Equals(Environment.GetEnvironmentVariable(v),"1",StringComparison.OrdinalIgnoreCase); }
@@ -368,15 +409,15 @@ public static class HidBattery {
   static bool AttackShark(IntPtr h, int inputLen, out int level, out int status) {
     level = -1; status = 0;
     if (inputLen < 5) return false;
-    // Telemetry is mouse-initiated (wake / state change / periodic while active),
-    // so keep a generous passive window; a silent (sleeping) mouse just yields
-    // no reading this round and the last known value is kept by the module.
-    long until = Environment.TickCount + 10000;
-    int idle = 0;
-    while (Environment.TickCount < until && idle < 6) {
-      byte[] r = ReadTimeout(h, inputLen, 800);
-      if (r == null) { idle++; continue; }
-      idle = 0;
+    // While the mouse is awake or lightly sleeping the dongle repeats its telemetry
+    // every ~4 s (observed: 03 55 40 01 64); in deep sleep it goes silent. A 7 s
+    // overlapped read window catches the periodic packets without blocking forever.
+    int start = Environment.TickCount;
+    while (unchecked(Environment.TickCount - start) < 7000) {
+      int rem = 7000 - unchecked(Environment.TickCount - start);
+      if (rem <= 0) break;
+      byte[] r = ReadTimeout(h, inputLen, Math.Min(rem, 1200));
+      if (r == null) continue;
       if (r.Length >= 5 && r[0] == 0x03 && r[2] == 0x40) {
         status = r[3];
         // Device id 0x10 (older firmware): level 0..10 -> percent*10.
@@ -386,6 +427,18 @@ public static class HidBattery {
       }
     }
     return false;
+  }
+
+  // Stable 8-hex id of the physical HID device (same for all its collections, no
+  // dependence on per-process string.GetHashCode): instance "7&13836019&0&0002" -> "7&13836019&0".
+  static string StableId(string path) {
+    string p = path ?? "";
+    int g = p.LastIndexOf('#'); if (g > 0) p = p.Substring(0, g);
+    int s = p.LastIndexOf('#'); string inst = s >= 0 ? p.Substring(s + 1) : p;
+    int a = inst.LastIndexOf('&'); if (a > 0) inst = inst.Substring(0, a);
+    uint h = 2166136261;
+    foreach (char c in inst.ToLowerInvariant()) { h ^= (byte)c; h *= 16777619; }
+    return h.ToString("X8");
   }
 
   // Generic HID «Battery» usage page (0x85): многие 2.4G-приёмники (клавиатуры/наушники/мыши)
@@ -454,6 +507,7 @@ public static class HidBattery {
 
   public static HidDeviceInfo[] Read() {
     List<HidDeviceInfo> list = new List<HidDeviceInfo>();
+    HashSet<string> keys = new HashSet<string>();
     Guid guid;
     HidD_GetHidGuid(out guid);
     IntPtr set = SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -473,9 +527,9 @@ public static class HidBattery {
           string path = Marshal.PtrToStringUni(new IntPtr(buf.ToInt64() + 4));
           if (String.IsNullOrEmpty(path)) continue;
 
-          IntPtr h = CreateFile(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+          IntPtr h = CreateFile(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, (int)FILE_FLAG_OVERLAPPED, IntPtr.Zero);
           // Some Sony/gamepad interfaces are read-only; they do not need HID++ writes.
-          if (h == INVALID) h = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+          if (h == INVALID) h = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, (int)FILE_FLAG_OVERLAPPED, IntPtr.Zero);
           if (h == INVALID) continue;
           try {
             HIDD_ATTRIBUTES attr = new HIDD_ATTRIBUTES();
@@ -491,6 +545,7 @@ public static class HidBattery {
             LogHid("dev vid=" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + " name='" + name + "' usage=" + caps.UsagePage.ToString("X4") + " inlen=" + caps.InputReportByteLength + " outlen=" + caps.OutputReportByteLength);
             int level = -1, status = -1;
             bool ok = false;
+            bool sharkPresent = false;
             string source = "";
             if (attr.VendorID == 0x046D && caps.OutputReportByteLength >= 7) {
               ok = Logitech(h, caps.OutputReportByteLength, caps.InputReportByteLength, out level, out status);
@@ -502,6 +557,7 @@ public static class HidBattery {
               // Wireless receiver FA60 / wired FA61: listen for telemetry.
               ok = AttackShark(h, caps.InputReportByteLength, out level, out status);
               source = "Attack Shark HID";
+              sharkPresent = true;
             }
             if (!ok) {
               string nl = (name ?? "").ToLowerInvariant();
@@ -517,18 +573,42 @@ public static class HidBattery {
               }
               if (ok && source.Length == 0) { source = "HID battery"; }
             }
-            if (!ok || level < 0) continue;
-            HidDeviceInfo d = new HidDeviceInfo();
-            d.key = "hid:" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + ":" + (name.Length > 0 ? name : path.GetHashCode().ToString("X8"));
-            d.name = name.Length > 0 ? name : "Wireless device";
-            int ph = Math.Abs(path != null ? path.GetHashCode() : name.GetHashCode());
-            string phs = ph.ToString("X4");
-            if (source == "Attack Shark HID") {
-              d.key = "hid:1D57:" + attr.ProductID.ToString("X4") + ":" + phs;
-              d.name = "Attack Shark X11 (" + phs + ")";
+            // Diagnostics for vendor receivers (RX75/L80/second X11): listen to their raw input
+            // reports while the user moves the device to learn the battery packet. Only with DP_BATTERY_RAW=1.
+            if (!ok && EnvYes("DP_BATTERY_RAW") && caps.InputReportByteLength >= 2 && caps.InputReportByteLength <= 64) {
+              string tag = attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + "/" + caps.UsagePage.ToString("X4");
+              int rs = Environment.TickCount;
+              while (unchecked(Environment.TickCount - rs) < 4000) {
+                byte[] rr = ReadTimeout(h, caps.InputReportByteLength, 500);
+                if (rr != null) LogHid("raw " + tag + " len=" + rr.Length + " " + BitConverter.ToString(rr).Replace("-", " "));
+              }
             }
+            // A present Attack Shark receiver is reported even when its telemetry did not
+            // arrive this round: merge() then shows it as asleep with the last known value
+            // instead of keeping a separate ghost row from an older key.
+            if (!ok && !sharkPresent) continue;
+            string sid = StableId(path);
+            HidDeviceInfo d = new HidDeviceInfo();
+            d.key = "hid:" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + ":" + (name.Length > 0 ? name : sid);
+            d.name = name.Length > 0 ? name : "Wireless device";
+            if (sharkPresent) {
+              d.key = "hid:1D57:" + attr.ProductID.ToString("X4") + ":d:" + sid;
+              d.name = "Attack Shark X11 (" + sid.Substring(0, 4) + ")";
+            }
+            if (keys.Contains(d.key)) continue;
+            keys.Add(d.key);
             d.kind = KindOf(name, caps.Usage);
-            if (source == "Attack Shark HID") d.kind = "mouse";
+            if (sharkPresent) d.kind = "mouse";
+            d.source = source;
+            d.detail = source;
+            d.connected = true;
+            if (!ok || level < 0) {
+              LogHid("present-no-battery vid=" + attr.VendorID.ToString("X4") + ":" + attr.ProductID.ToString("X4") + " key=" + d.key);
+              d.level = null;
+              d.asleep = true;
+              list.Add(d);
+              continue;
+            }
             d.level = level;
             if (source == "Sony HID") {
               // DualSense: 0 discharging, 1 charging, 2 full, 0xB not charging, 0xF error.
@@ -544,9 +624,6 @@ public static class HidBattery {
               d.charging = !d.full && (status == 1 || status == 2 || status == 4);
             }
             d.asleep = false;
-            d.connected = true;
-            d.source = source;
-            d.detail = source;
             if (source == "HID battery") { d.full = false; d.charging = false; }
             list.Add(d);
           } catch (Exception) { /* один приёмник упал — пропускаем устройство, остальные HID опрашиваем */ }
